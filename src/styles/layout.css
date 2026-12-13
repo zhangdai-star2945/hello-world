@@ -1,0 +1,392 @@
+/**
+ * 定期购 · 布局层（容器 / 页头页脚 / TabBar / 页面骨架 / 栅格）
+ * 移动优先；≥1024px 切换为顶部导航 + 居中容器，切换只靠媒体查询（01 §7.2）。
+ */
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 页面内容区：为顶部标题栏与底部 TabBar 预留空间 */
+#view.page {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  padding: var(--space-4) var(--page-pad);
+  padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--space-6));
+  min-width: 0;
+}
+
+#view.page:focus {
+  outline: none;
+}
+
+.page__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.page__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--tap-min);
+}
+
+.page__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page__back {
+  width: var(--tap-min);
+  height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-20);
+  color: var(--color-ink-700);
+  border-radius: var(--radius-sm);
+}
+
+/* ---------- 顶部导航壳 ---------- */
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-header);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-ink-200);
+}
+
+.app-header__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--header-h);
+  padding: 0 var(--page-pad);
+  max-width: 100%;
+}
+
+.app-header__back {
+  width: var(--tap-min);
+  height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-20);
+  color: var(--color-ink-700);
+  border-radius: var(--radius-sm);
+}
+
+.app-header__back.is-hidden {
+  visibility: hidden;
+}
+
+.app-header__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-header__actions {
+  min-width: var(--tap-min);
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 桌面端顶部导航：移动端整体隐藏 */
+.app-header__nav {
+  display: none;
+  align-items: center;
+  gap: var(--space-5);
+  height: var(--header-h-desktop);
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 var(--space-8);
+}
+
+.app-header__brand {
+  font-size: var(--font-size-18);
+  font-weight: var(--weight-bold);
+  color: var(--color-ink-900);
+  white-space: nowrap;
+}
+
+.app-header__links {
+  display: flex;
+  /* CR-04：导航增加到 5 项后，窄屏桌面端会把「我的订单」压成两行 —— 禁止换行并允许搜索框收缩 */
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  gap: var(--space-3);
+}
+
+.app-header__link {
+  display: inline-flex;
+  align-items: center;
+  height: var(--tap-min);
+  padding: 0 var(--space-2);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-15);
+  /* CR-04：导航文字不得折行 */
+  flex: none;
+  white-space: nowrap;
+}
+
+.app-header__link.is-active {
+  color: var(--color-brand-600);
+  font-weight: var(--weight-semibold);
+}
+
+.app-header__search {
+  display: flex;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  max-width: 480px;
+}
+
+.app-header__account {
+  position: relative;
+}
+
+.app-header__avatar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap-min);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+}
+
+.app-header__nickname {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-14);
+}
+
+.app-header__menu {
+  position: absolute;
+  right: 0;
+  top: calc(var(--tap-min) + 4px);
+  min-width: 160px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-ink-200);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-3);
+  padding: var(--space-2);
+  z-index: var(--z-header);
+}
+
+.app-header__menu a,
+.app-header__menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-700);
+}
+
+.app-header__guest {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-pill);
+  background: var(--color-brand-600);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-20);
+  font-weight: var(--weight-semibold);
+}
+
+.avatar--sm {
+  width: 32px;
+  height: 32px;
+  font-size: var(--font-size-14);
+}
+
+/* ---------- 底部 TabBar（移动端） ---------- */
+
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-tabbar);
+  display: flex;
+  height: calc(var(--tabbar-h) + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-ink-200);
+}
+
+.tabbar__item {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--tap-min);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+}
+
+.tabbar__item.is-active {
+  color: var(--color-brand-600);
+  font-weight: var(--weight-semibold);
+}
+
+.tabbar__icon {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.tabbar__badge {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(6px);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-danger);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.tabbar__badge.is-hidden {
+  display: none;
+}
+
+/* ---------- 桌面页脚（移动端隐藏） ---------- */
+
+.app-footer {
+  display: none;
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-ink-200);
+  padding: var(--space-6) var(--space-8);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+}
+
+.app-footer nav {
+  display: flex;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+
+/* ---------- 栅格与通用区块 ---------- */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.section__title {
+  font-size: var(--font-size-18);
+}
+
+.section__sub {
+  font-size: var(--font-size-13);
+  color: var(--color-ink-500);
+}
+
+.product-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr));
+  gap: var(--grid-gap);
+  min-width: 0;
+}
+
+/* 横向滚动容器（首页特惠 / 分类 chips / 订单状态 Tab） */
+.hscroll {
+  display: flex;
+  gap: var(--space-3);
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  padding-bottom: var(--space-2);
+  min-width: 0;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hscroll::-webkit-scrollbar {
+  display: none;
+}
+
+.hscroll > * {
+  scroll-snap-align: start;
+  flex: 0 0 auto;
+}
+
+.card {
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-1);
+  padding: var(--space-4);
+  min-width: 0;
+}
+
+.card--form {
+  padding: var(--space-5);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+}
+
+.card--form {
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+}
+
+/* 双栏布局：移动端单列，桌面端由 responsive.css 改为两栏 */
+.cart-layout,
+.account-layout,
+.detail-layout,
+.auth-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.auth-layout--single {
+  align-items: stretch;
+}

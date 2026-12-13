@@ -1,0 +1,718 @@
+/* ==========================================================================
+ * pages-catalog.css —— 商品展示页族（CR-02）
+ * 归属：子代理 G（商品展示工程师）
+ * 覆盖页面：分类页 #/category、商品详情页 #/product/:id、搜索结果页 #/search
+ * 说明：新增样式一律写在本文件，不要改 pages.css，避免与 H（pages-member.css）冲突。
+ *
+ * 约定（docs/08 §6 / docs/09 §4.3）：
+ *   1) 移动优先：基础规则即移动端，双端差异一律写在 @media (min-width: …) 里；
+ *   2) 组件内部类名（.filter-panel* / .sku-* / .qty-stepper* / .rating* / .review-* / .spec-table* /
+ *      .pagination* / .tabs* / .breadcrumb* / .active-filters*）不在此重定义，只用「外层容器」类微调；
+ *   3) 卡片类名沿用既有 .product-card*，新增的两处（店铺名 / 评分）只在展示页族生效，
+ *      **首页卡片不受影响**（选择器都以页面根类开头）。
+ * ========================================================================== */
+
+/* ==========================================================================
+ * 一、分类 / 列表页（#/category、#/category/:id）
+ * ========================================================================== */
+
+.category-crumbs {
+  min-width: 0;
+}
+
+.category-search {
+  width: 100%;
+}
+
+/* 移动端：顶部一层分类 Tab + 第二层二级分类 Tab；桌面端整块隐藏，改用左侧分类树 */
+.category-nav,
+.category-subnav {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.category-subnav {
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--color-brand-100);
+}
+
+.catalog-layout {
+  display: block;
+  min-width: 0;
+}
+
+.catalog-side,
+.catalog-main {
+  min-width: 0;
+}
+
+.catalog-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.category-tree {
+  display: none;
+}
+
+/* ---- 工具条：结果统计 + 筛选入口 + 排序条 ---- */
+
+.category-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+
+.category-count {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.filter-open {
+  flex: 0 0 auto;
+}
+
+.filter-open__badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-brand-600);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.category-sortbar {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.catalog-empty {
+  min-width: 0;
+}
+
+/* ---- 分类树（桌面） ---- */
+
+.tree-item {
+  border-top: 1px solid var(--color-ink-100);
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.tree-node {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--tap-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-14);
+  text-align: left;
+}
+
+.tree-node.is-active {
+  color: var(--color-brand-700);
+  font-weight: var(--weight-semibold);
+  background: var(--color-brand-50);
+  box-shadow: inset 3px 0 0 var(--color-brand-500);
+}
+
+.tree-node--all {
+  box-shadow: none;
+}
+
+.tree-node--all.is-active {
+  box-shadow: inset 3px 0 0 var(--color-brand-500);
+}
+
+.tree-toggle {
+  flex: 0 0 auto;
+  width: 36px;
+  min-height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+}
+
+.tree-subs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 var(--space-2) var(--space-4);
+  list-style: none;
+}
+
+.tree-sub {
+  width: 100%;
+  min-height: var(--tap-min);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+  text-align: left;
+}
+
+.tree-sub.is-active {
+  color: var(--color-brand-700);
+  font-weight: var(--weight-semibold);
+  background: var(--color-brand-50);
+}
+
+/* 筛选抽屉遮罩：未打开时整块不占位（打开态由组件写 data-state="open"） */
+[data-role='filter-scrim']:not([data-state='open']) {
+  display: none;
+}
+
+/* ---- 分页器 / 加载更多：移动「加载更多」、桌面「页码」 ---- */
+
+.catalog-pager {
+  display: none;
+}
+
+.catalog-more {
+  display: block;
+}
+
+/* ==========================================================================
+ * 二、商品卡（仅展示页族）：店铺名 / 评分 / 加购按钮不再压住价格行（CR-02 CT-6）
+ * ========================================================================== */
+
+.page--category .product-card__link,
+.page--product .product-card__link {
+  flex: 1 1 auto;
+}
+
+.page--category .product-card__shop {
+  font-size: var(--font-size-12);
+  color: var(--color-ink-500);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page--category .product-card__meta {
+  flex-wrap: wrap;
+}
+
+.page--category .product-card__rating {
+  color: var(--color-ink-500);
+  white-space: nowrap;
+}
+
+/* 加购按钮移出悬浮位，落到卡片底部右侧的独立操作位：
+   原先 right/bottom: 8px 的 44×44 圆钮会盖住折扣标签与标签文本（「6.27 折」的「折」被切断） */
+.page--category .product-card__add,
+.page--product .product-card__add {
+  position: static;
+  align-self: flex-end;
+  flex: 0 0 auto;
+  margin: 0 var(--space-3) var(--space-3);
+}
+
+@media (hover: hover) {
+  .page--category .product-card:hover,
+  .page--product .product-card:hover {
+    box-shadow: var(--shadow-2);
+    transform: translateY(-2px);
+  }
+
+  .page--category .product-card__add:hover {
+    background: var(--color-brand-700);
+  }
+}
+
+/* ==========================================================================
+ * 三、商品详情页（#/product/:id）
+ * ========================================================================== */
+
+/* 移动端本页隐藏 TabBar（:has() 不被支持时由吸底栏 z-index 覆盖兜底，功能不受影响） */
+#app:has(> #view.page--product) > #tabbar-root {
+  display: none;
+}
+
+/* 底部为吸底操作栏预留内边距：保证能滚到底且最后一行内容不被遮挡（CR02-10） */
+#view.page--product {
+  padding-bottom: calc(var(--action-bar-h) + var(--safe-bottom) + var(--space-4));
+}
+
+.product-detail__crumbs {
+  min-width: 0;
+}
+
+.product-detail__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--space-4);
+  column-gap: var(--space-6);
+  align-items: start;
+  min-width: 0;
+}
+
+/* 移动端：图集列「解散」，其子节点与信息列同级排序 —— 图 → 页码点 → 信息 → 服务 → 按钮 */
+.product-detail__gallery-col {
+  display: contents;
+}
+
+.product-detail__info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.product-detail__rating,
+.product-detail__sku {
+  min-width: 0;
+}
+
+/* ---- 图集 ---- */
+
+.gallery {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--color-brand-50), var(--color-surface));
+}
+
+.gallery__track {
+  display: flex;
+  height: 100%;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.gallery__track::-webkit-scrollbar {
+  display: none;
+}
+
+.gallery__slide {
+  position: relative;
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  scroll-snap-align: start;
+}
+
+.gallery__emoji {
+  font-size: 88px;
+  line-height: 1;
+}
+
+.gallery__angle {
+  font-size: var(--font-size-12);
+  color: var(--color-ink-500);
+}
+
+.gallery__dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.gallery__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-ink-200);
+}
+
+.gallery__dot.is-active {
+  width: 16px;
+  background: var(--color-brand-600);
+}
+
+.gallery__thumbs {
+  display: none;
+}
+
+/* ---- 价格 / 数量 / 服务承诺 / 操作按钮 ---- */
+
+.qty-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.qty-row__title {
+  font-size: var(--font-size-14);
+  color: var(--color-ink-500);
+}
+
+.service-item__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.product-detail .service-list {
+  gap: var(--space-3);
+}
+
+.product-detail__actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.product-detail__actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* ---- 下部四 Tab ---- */
+
+.detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.detail-tabs-host,
+.tab-panel {
+  min-width: 0;
+}
+
+.tab-panel:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+}
+
+.after-sale-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.after-sale-item__title {
+  font-size: var(--font-size-15);
+}
+
+.after-sale-item__text {
+  margin-top: var(--space-1);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+}
+
+.related-section {
+  min-width: 0;
+}
+
+.related-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* ---- 移动端吸底操作栏 ---- */
+
+.product-action-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-action-bar);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(var(--action-bar-h) + var(--safe-bottom));
+  padding: var(--space-1) var(--space-3) calc(var(--space-1) + var(--safe-bottom));
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-ink-200);
+  box-shadow: var(--shadow-3);
+}
+
+.product-action-bar__item {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 50px;
+  min-height: var(--tap-min);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  background: transparent;
+  border: none;
+}
+
+.product-action-bar__icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.product-action-bar__badge {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(6px);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-danger);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.product-action-bar__btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-14);
+}
+
+/* ==========================================================================
+ * 四、搜索结果页（#/search）—— 只对齐排版，不改检索与排序值域
+ * ========================================================================== */
+
+.page--search .result-card__rating,
+.page--search .result-card__shop {
+  color: var(--color-ink-500);
+}
+
+.page--search .result-card__rating {
+  white-space: nowrap;
+}
+
+.page--search .result-card__shop {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+ * 五、平板（≥768px）与桌面端（≥1024px）
+ * ========================================================================== */
+
+@media (min-width: 768px) {
+  .related-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ==========================================================================
+ * 六、桌面端（≥1024px）：左树右格 / 460 主图 + 缩略图 / 吸底栏退场
+ * ========================================================================== */
+
+@media (min-width: 1024px) {
+  /* ---- 分类页：左侧 220px 分类树 + 筛选侧栏，右侧内容区 ---- */
+
+  .category-nav,
+  .category-subnav {
+    display: none;
+  }
+
+  .category-search {
+    margin-left: calc(var(--sidebar-w) + var(--space-6));
+  }
+
+  .catalog-layout {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-6);
+  }
+
+  .catalog-side {
+    flex: 0 0 var(--sidebar-w);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    position: sticky;
+    top: calc(var(--header-h-desktop) + var(--space-4));
+    /* QA-CR02-06 修复：侧栏实际高 1900+px，在 1280×720 这类短视口下 sticky 没有可"粘"的
+       余量而失效，「重置」按钮只有滚到页面最底部才可见。改为「侧栏自身限高 + 内部滚动」：
+       筛选面板在整页滚动过程中始终可操作，sticky 也才真正有意义。 */
+    max-height: calc(100vh - var(--header-h-desktop) - var(--space-6));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-right: var(--space-1);
+  }
+
+  .catalog-main {
+    flex: 1 1 auto;
+  }
+
+  .category-tree {
+    display: block;
+    padding: var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-1);
+  }
+
+  .filter-open {
+    display: none;
+  }
+
+  .category-sortbar {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
+  .catalog-pager {
+    display: block;
+  }
+
+  .catalog-more {
+    display: none;
+  }
+
+  /* ---- 详情页：左 460 主图 + 缩略图 + 服务承诺，右信息链 + 操作按钮 ---- */
+
+  .product-detail__main {
+    grid-template-columns: var(--gallery-w) minmax(0, 1fr);
+    grid-template-areas:
+      'gallery info'
+      'services info'
+      'services actions';
+    row-gap: var(--space-5);
+  }
+
+  .product-detail__gallery-col {
+    grid-area: gallery;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .product-detail__info {
+    grid-area: info;
+    gap: var(--space-4);
+  }
+
+  .product-detail .service-list {
+    grid-area: services;
+    margin-top: 0;
+    align-self: start;
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-1);
+  }
+
+  .product-detail__actions {
+    grid-area: actions;
+    align-self: end;
+    margin-top: 0;
+  }
+
+  .product-detail__actions .btn {
+    flex: 0 0 auto;
+    width: 200px;
+  }
+
+  .gallery__dots {
+    display: none;
+  }
+
+  .gallery__thumbs {
+    display: grid;
+    grid-template-columns: repeat(4, var(--thumb-size));
+    gap: var(--space-2);
+  }
+
+  .gallery__thumb {
+    width: var(--thumb-size);
+    height: var(--thumb-size);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--color-ink-200);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+  }
+
+  .gallery__thumb.is-active {
+    border: 2px solid var(--color-brand-500);
+    background: var(--color-brand-50);
+  }
+
+  .gallery__thumb-emoji {
+    font-size: 30px;
+    line-height: 1;
+  }
+
+  .gallery__track {
+    overflow-x: hidden;
+    scroll-snap-type: none;
+  }
+
+  .gallery__emoji {
+    font-size: 120px;
+  }
+
+  .product-action-bar {
+    display: none;
+  }
+
+  .related-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+
+  /* ---- 搜索结果页：主按钮降为次级按钮（E §3.3 SR-1），宽度由内边距决定 ---- */
+
+  .page--search .result-card .result-card__add {
+    flex: 0 0 auto;
+    padding: 0 var(--space-5);
+    background: var(--color-surface);
+    color: var(--color-brand-600);
+    border: 1px solid var(--color-brand-600);
+    font-size: var(--font-size-14);
+    /* 该按钮的底色在两个断点下不同，若保留 .btn 的 background-color 过渡，
+       整页截图（captureBeyondViewport 会临时改变视口宽度）会拍到过渡中间态。 */
+    transition: none;
+  }
+
+  .page--search .result-card .result-card__add:hover {
+    background: var(--color-brand-50);
+  }
+
+  .page--search .result-card__shop {
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page--category .product-card:hover,
+  .page--product .product-card:hover {
+    transform: none;
+  }
+}

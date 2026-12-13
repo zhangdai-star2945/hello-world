@@ -1,0 +1,1291 @@
+/* ==========================================================================
+ * pages-plan.css —— 定期购页面族（CR-03）
+ * 归属：CR-03 子代理（定期购页面族）
+ * 覆盖页面：#/plans（pages/plans.js）、#/plans/edit（pages/plan-editor.js）
+ *
+ * 说明：
+ *   1. 新增样式一律写在本文件（CR-03 要求：插在 pages.css 之后、responsive.css 之前）；
+ *      **不改** pages.css / pages-member.css / responsive.css，也不改任何既有类名语义。
+ *   2. 断点只允许 min-width 查询；双端差异一律由媒体查询决定，JS 不做视口分支。
+ *   3. 复用 tokens.css 的设计令牌与 components.css 的 .btn / .tag / .chip / .field /
+ *      .empty-state / .section__head / .section__title，保证与既有页面视觉一致。
+ *   4. 选择器统一用「页面根 + 组件类」提升权重，避免与既有页面规则互相干扰。
+ * ========================================================================== */
+
+/* ==========================================================================
+ * 一、页面骨架
+ * ========================================================================== */
+
+.plans-page,
+.plan-edit-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.plans-page__intro,
+.plan-edit__intro {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+/* ==========================================================================
+ * 二、计划时钟（#/plans ①）
+ * ========================================================================== */
+
+.plans-hero {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-brand-100);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, var(--color-brand-50), var(--color-surface));
+  box-shadow: var(--shadow-1);
+}
+
+.plans-hero__clock {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.plans-hero__day {
+  font-size: var(--font-size-24);
+  line-height: var(--line-24);
+  font-weight: var(--weight-bold);
+  color: var(--color-brand-700);
+}
+
+.plans-hero__date {
+  font-size: var(--font-size-14);
+  line-height: var(--line-14);
+  color: var(--color-ink-700);
+}
+
+.plans-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.plans-hero__hint {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plans-page[data-busy='true'] .plans-hero__actions {
+  opacity: .6;
+}
+
+/* ==========================================================================
+ * 三、概览统计（#/plans ②）
+ * ========================================================================== */
+
+.plans-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.plans-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-1);
+}
+
+.plans-stat__label {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plans-stat__value {
+  color: var(--color-ink-900);
+  font-size: var(--font-size-20);
+  line-height: var(--line-20);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+ * 四、待确认采购单（#/plans ③）
+ * ========================================================================== */
+
+.plans-pending,
+.plans-calendar,
+.plans-day,
+.plans-logs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.plans-pending__count {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+}
+
+.plans-pending__list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plans-pending__empty,
+.plans-logs__empty {
+  list-style: none;
+}
+
+.pending-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--color-warning-bg);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-1);
+}
+
+.pending-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.pending-card__thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--thumb-size--sm);
+  height: var(--thumb-size--sm);
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-ink-100);
+  font-size: var(--font-size-24);
+  line-height: 1;
+}
+
+.pending-card__ident {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pending-card__title {
+  margin: 0;
+  font-size: var(--font-size-15);
+  line-height: var(--line-15);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+.pending-card__spec,
+.pending-card__plan,
+.pending-card__meta,
+.pending-card__reason {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.pending-card__amount {
+  flex: 0 0 auto;
+  color: var(--color-brand-600);
+  font-size: var(--font-size-18);
+  line-height: var(--line-18);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.pending-card__reason {
+  color: var(--color-ink-700);
+}
+
+.pending-card__conds,
+.plan-card__conds,
+.plan-sim__conds {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pending-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* 条件逐条明细：标记 + 参数名 + 实际值 + 期望值（两个页面共用） */
+.plans-cond {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+  color: var(--color-ink-700);
+}
+
+.plans-cond__mark {
+  flex: 0 0 auto;
+  width: 1em;
+  font-weight: var(--weight-bold);
+}
+
+.plans-cond.is-ok .plans-cond__mark {
+  color: var(--color-success);
+}
+
+.plans-cond.is-fail .plans-cond__mark {
+  color: var(--color-danger);
+}
+
+.plans-cond__label {
+  font-weight: var(--weight-medium);
+  color: var(--color-ink-900);
+}
+
+.plans-cond__actual {
+  font-variant-numeric: tabular-nums;
+}
+
+.plans-cond__expect {
+  color: var(--color-ink-500);
+}
+
+/* ==========================================================================
+ * 五、采购日历 + 当日明细（#/plans ④）
+ * ========================================================================== */
+
+.plans-page__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.plans-calendar {
+  padding: var(--space-4);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-1);
+}
+
+.plans-calendar__month {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+}
+
+.plans-cal {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+.plans-cal__head,
+.plans-cal__pad {
+  display: block;
+  padding: var(--space-1) 0;
+  text-align: center;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plans-cal__empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+}
+
+.plans-cal__day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: var(--space-1);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-ink-700);
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.plans-cal__day:hover {
+  border-color: var(--color-ink-200);
+}
+
+.plans-cal__day:focus-visible {
+  outline: 2px solid var(--color-brand-600);
+  outline-offset: 2px;
+}
+
+.plans-cal__num {
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+  font-variant-numeric: tabular-nums;
+}
+
+.plans-cal__items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+}
+
+.plans-cal__dot {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--color-ink-500);
+}
+
+.plans-cal__dot[data-status='done'] {
+  color: var(--color-success);
+}
+
+.plans-cal__dot[data-status='missed'] {
+  color: var(--color-warning);
+}
+
+.plans-cal__more {
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--color-ink-500);
+}
+
+/* 状态色调（data-status 由 plan-api 的 calendar 直接给出） */
+.plans-cal__day[data-status='done'] {
+  border-color: var(--color-success);
+  background: #F2FBF5;
+}
+
+.plans-cal__day[data-status='today'] {
+  border-color: var(--color-brand-600);
+  background: var(--color-brand-50);
+  font-weight: var(--weight-semibold);
+}
+
+.plans-cal__day[data-status='planned'] {
+  border-color: var(--color-brand-100);
+  background: var(--color-surface);
+}
+
+.plans-cal__day[data-status='missed'] {
+  border-style: dashed;
+  border-color: var(--color-warning);
+  background: var(--color-warning-bg);
+}
+
+.plans-cal__day[data-status='past'],
+.plans-cal__day[data-status='future'] {
+  color: var(--color-ink-300);
+}
+
+.plans-cal__day.is-selected {
+  outline: 2px solid var(--color-brand-600);
+  outline-offset: 1px;
+}
+
+.plans-calendar__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+  color: var(--color-ink-500);
+}
+
+.plans-calendar__key::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--space-1);
+  border: 1px solid var(--color-ink-200);
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.plans-calendar__key.is-done::before {
+  border-color: var(--color-success);
+  background: #F2FBF5;
+}
+
+.plans-calendar__key.is-planned::before {
+  border-color: var(--color-brand-100);
+  background: var(--color-surface);
+}
+
+.plans-calendar__key.is-missed::before {
+  border-color: var(--color-warning);
+  background: var(--color-warning-bg);
+}
+
+.plans-calendar__key.is-today::before {
+  border-color: var(--color-brand-600);
+  background: var(--color-brand-50);
+}
+
+.plans-day {
+  padding: var(--space-4);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-1);
+}
+
+.plans-day__hint {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+.plans-day__title {
+  margin: 0;
+  font-size: var(--font-size-14);
+  line-height: var(--line-14);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+.plans-day__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plans-day__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-ink-100);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+.plans-day__item:last-child {
+  border-bottom: 0;
+}
+
+.plans-day__name {
+  font-weight: var(--weight-medium);
+  color: var(--color-ink-900);
+}
+
+.plans-day__goods {
+  color: var(--color-ink-500);
+}
+
+.plans-day__cents {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-700);
+}
+
+/* ==========================================================================
+ * 六、任务卡片（#/plans ⑤）
+ * ========================================================================== */
+
+.plans-list__body {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-1);
+}
+
+.plan-card[data-status='paused'] {
+  background: var(--color-bg);
+}
+
+.plan-card[data-status='done'] {
+  opacity: .82;
+}
+
+.plan-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.plan-card__thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--thumb-size--sm);
+  height: var(--thumb-size--sm);
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-ink-100);
+  font-size: var(--font-size-24);
+  line-height: 1;
+}
+
+.plan-card__ident {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.plan-card__title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  line-height: var(--line-16);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+.plan-card__spec {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-card__status {
+  flex: 0 0 auto;
+}
+
+.plan-card__meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+.plan-card__meta dt {
+  color: var(--color-ink-500);
+  white-space: nowrap;
+}
+
+.plan-card__meta dd {
+  margin: 0;
+  color: var(--color-ink-900);
+  word-break: break-word;
+}
+
+.plan-card__window {
+  display: block;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+}
+
+.plan-card__last {
+  color: var(--color-ink-500);
+}
+
+.plan-card__market {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-brand-50);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+.plan-card__price {
+  color: var(--color-brand-600);
+  font-size: var(--font-size-18);
+  line-height: var(--line-18);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card__delta,
+.plan-card__reviews {
+  color: var(--color-ink-500);
+}
+
+.plan-card__stock.is-in {
+  color: var(--color-success);
+}
+
+.plan-card__stock.is-out {
+  color: var(--color-danger);
+}
+
+/* 迷你 14 天价格走势（inline SVG polyline） */
+.plans-spark {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-brand-600);
+}
+
+.plans-spark__svg {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 28px;
+  min-width: 0;
+}
+
+.plans-spark__label,
+.plans-spark__empty {
+  flex: 0 0 auto;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card__eval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-ink-200);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg);
+}
+
+.plan-card__eval.is-ok {
+  border-left-color: var(--color-success);
+  background: #F2FBF5;
+}
+
+.plan-card__eval.is-fail {
+  border-left-color: var(--color-ink-300);
+}
+
+.plan-card__eval-title {
+  margin: 0;
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+.plan-card__eval-text {
+  margin: 0;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ==========================================================================
+ * 七、执行记录（#/plans ⑥）
+ * ========================================================================== */
+
+.plans-logs__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-log {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-ink-100);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+.plan-log:last-child {
+  border-bottom: 0;
+}
+
+.plan-log__time {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.plan-log__outcome {
+  white-space: nowrap;
+}
+
+.plan-log__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plan-log__plan {
+  font-weight: var(--weight-medium);
+  color: var(--color-ink-900);
+}
+
+.plan-log__msg {
+  color: var(--color-ink-500);
+  word-break: break-word;
+}
+
+.plan-log__amount {
+  grid-column: 3;
+  color: var(--color-ink-700);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-log[data-tone='success'] .plan-log__msg {
+  color: var(--color-ink-700);
+}
+
+/* ==========================================================================
+ * 八、编辑器：商品选择（#/plans/edit ①）
+ * ========================================================================== */
+
+.plan-edit__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.plan-edit__field,
+.plan-edit__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.plan-edit__label {
+  margin: 0;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+  font-weight: var(--weight-medium);
+}
+
+.plan-edit__hint {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-edit__preview {
+  margin: 0;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+}
+
+.plan-edit__product {
+  display: block;
+}
+
+.plan-product {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-3);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.plan-product__thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  border-radius: var(--radius-sm);
+  background: var(--color-ink-100);
+  font-size: var(--font-size-28);
+  line-height: 1;
+}
+
+.plan-product__ident {
+  min-width: 0;
+}
+
+.plan-product__title {
+  margin: 0;
+  font-size: var(--font-size-15);
+  line-height: var(--line-15);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+.plan-product__spec,
+.plan-product__price {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-product__price {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-product__spec-select,
+.plan-product__actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.plan-product__actions {
+  align-items: flex-start;
+}
+
+/* 商品搜索浮层 */
+.plan-picker {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-drawer);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.plan-picker[hidden] {
+  display: none;
+}
+
+.plan-picker__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: var(--color-overlay);
+  cursor: pointer;
+}
+
+.plan-picker__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  max-height: var(--sheet-max-h);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-3);
+}
+
+.plan-picker__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.plan-picker__title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  line-height: var(--line-16);
+  font-weight: var(--weight-semibold);
+}
+
+.plan-picker__close {
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-16);
+  cursor: pointer;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-xs);
+}
+
+.plan-picker__close:hover {
+  color: var(--color-ink-900);
+}
+
+.plan-picker__hint {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-picker__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.plan-picker__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-sm);
+}
+
+.plan-picker__thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--thumb-size--sm);
+  height: var(--thumb-size--sm);
+  border-radius: var(--radius-xs);
+  background: var(--color-ink-100);
+  font-size: var(--font-size-24);
+  line-height: 1;
+}
+
+.plan-picker__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plan-picker__name {
+  font-size: var(--font-size-14);
+  line-height: var(--line-14);
+  color: var(--color-ink-900);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-picker__sub {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-picker__spec {
+  grid-column: 2 / 3;
+  max-width: 100%;
+}
+
+/* ==========================================================================
+ * 九、编辑器：周期参数（#/plans/edit ②）
+ * ========================================================================== */
+
+.plan-edit__kinds,
+.plan-edit__actions,
+.condition-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.plan-edit__params {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.plan-param {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.plan-param__label {
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+  font-weight: var(--weight-medium);
+}
+
+.plan-param__control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plan-param__input {
+  max-width: 140px;
+}
+
+.plan-param__unit {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+}
+
+/* ==========================================================================
+ * 十、编辑器：条件构建器（#/plans/edit ③）
+ * ========================================================================== */
+
+.condition-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.condition-list__empty {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px dashed var(--color-ink-200);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+  list-style: none;
+}
+
+.condition-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.condition-row__cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.condition-row__cell[hidden] {
+  display: none;
+}
+
+.condition-row__label {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.condition-row__control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.condition-row__input {
+  max-width: 140px;
+}
+
+.condition-row__unit {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-13);
+}
+
+.condition-row__remove {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 var(--space-2);
+}
+
+.condition-row__preview {
+  margin: 0;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.condition-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.condition-foot__count {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+ * 十一、编辑器：试算结果（#/plans/edit ⑤）
+ * ========================================================================== */
+
+.plan-sim {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.plan-sim__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+.plan-sim__market {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-sim__verdict {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-ink-200);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg);
+  font-size: var(--font-size-14);
+  line-height: var(--line-14);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+.plan-sim__verdict.is-auto {
+  border-left-color: var(--color-success);
+  background: #F2FBF5;
+}
+
+.plan-sim__verdict.is-confirm {
+  border-left-color: var(--color-warning);
+  background: var(--color-warning-bg);
+}
+
+.plan-sim__verdict.is-skip {
+  border-left-color: var(--color-ink-300);
+}
+
+.plan-sim__message,
+.plan-sim__amount,
+.plan-sim__note {
+  margin: 0;
+  font-size: var(--font-size-13);
+  line-height: var(--line-13);
+  color: var(--color-ink-700);
+}
+
+.plan-sim__amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium);
+}
+
+.plan-sim__note {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+/* ==========================================================================
+ * 十二、编辑器：底部操作栏
+ * ========================================================================== */
+
+.plan-edit__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.plan-edit__foot .btn {
+  flex: 1 1 160px;
+}
+
+/* ==========================================================================
+ * 十三、断点（只写 min-width）
+ * ========================================================================== */
+
+/* 大屏手机以上：统计 4 格一行、周期参数两列、条件行横向排布 */
+@media (min-width: 768px) {
+  .plans-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .plan-edit__grid,
+  .plan-edit__params {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .condition-row {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+    align-items: end;
+  }
+
+  .condition-row__preview {
+    grid-column: 1 / -1;
+  }
+
+  .condition-row__remove {
+    align-self: end;
+  }
+
+  .plan-picker {
+    align-items: center;
+  }
+
+  .plan-picker__panel {
+    max-width: 560px;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-3);
+  }
+}
+
+/* 桌面以上：日历与当日明细并排、任务卡信息两列 */
+@media (min-width: 1024px) {
+  .plans-page__main {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .plans-cal__day {
+    min-height: 64px;
+  }
+
+  .plan-card__meta {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .plans-page__intro,
+  .plan-edit__intro {
+    max-width: 720px;
+  }
+}

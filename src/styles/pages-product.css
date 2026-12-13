@@ -1,0 +1,14 @@
+
+/* ---- 生产成本（售价下方小字：比副标题再弱一级） ---- */
+.product-detail__cost {
+  margin: 4px 0 0;
+  color: var(--color-ink-400);
+  font-size: var(--font-size-12);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- B 端：批次生产成本录入 ---- */
+.admin-batch__cost {
+  margin: var(--space-2) 0;
+}

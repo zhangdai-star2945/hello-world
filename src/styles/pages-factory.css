@@ -1,0 +1,629 @@
+/* ==========================================================================
+ * pages-factory.css —— CR-04 生产端页面族
+ * 覆盖：#/factory（pages/factory.js）
+ * 说明：
+ *   1) 新增样式一律写在本文件；**不改** pages.css / pages-member.css /
+ *      pages-plan.css / pages-catalog.css / responsive.css，也不改既有类名语义。
+ *   2) 断点只写 min-width；双端差异由媒体查询决定，JS 不做视口分支。
+ *   3) 复用 tokens.css 的设计令牌与 components.css 的 .btn / .tag / .chip /
+ *      .card / .field / .section__head，保证与既有页面视觉一致。
+ * ========================================================================== */
+
+.factory-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--space-6));
+}
+
+.factory-lead {
+  margin: 0;
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+/* ---------------------------- ⓪ 计划时钟条 ---------------------------- */
+/* 与买家端 .plans-hero 同构（读的是同一个全局时钟 sxg:clock），只在这里写页面自己的类名 */
+
+.factory-clock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-brand-100);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, var(--color-brand-50), var(--color-surface));
+  box-shadow: var(--shadow-1);
+}
+
+.factory-clock__main {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.factory-clock__day {
+  font-size: var(--font-size-24);
+  line-height: var(--line-24);
+  font-weight: var(--weight-bold);
+  color: var(--color-brand-700);
+}
+
+.factory-clock__date {
+  font-size: var(--font-size-14);
+  line-height: var(--line-14);
+  color: var(--color-ink-700, #4A4A52);
+}
+
+.factory-clock__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.factory-clock__hint {
+  margin: 0;
+  color: var(--color-ink-500, #8A8A94);
+  font-size: var(--font-size-12);
+  line-height: var(--line-12);
+}
+
+/* ---------------------------- 概览统计 ---------------------------- */
+
+.factory-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.factory-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #E4E4E9);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.factory-stat__label {
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+}
+
+.factory-stat__value {
+  font-size: 18px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-stat--streamed .factory-stat__value { color: var(--color-info); }
+.factory-stat--pooled .factory-stat__value { color: var(--color-warning); }
+.factory-stat--queued .factory-stat__value { color: var(--color-brand-600); }
+.factory-stat--running .factory-stat__value { color: var(--color-accent-600); }
+.factory-stat--restocked .factory-stat__value { color: var(--color-success); }
+
+/* ---------------------------- 3 → 2 → 1 流水线 ---------------------------- */
+
+.factory-pipeline {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+  overflow-x: auto;
+  padding: var(--space-3);
+  border: 1px dashed var(--color-border-strong, #8A8A94);
+  border-radius: var(--radius-md);
+  background: var(--color-brand-50);
+}
+
+.factory-stage {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.factory-stage__tag {
+  color: var(--color-brand-600);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+}
+
+.factory-stage__name {
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.factory-stage__value {
+  font-size: 15px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-pipeline__arrow {
+  display: flex;
+  align-items: center;
+  color: var(--color-brand-600);
+  font-size: 18px;
+}
+
+/* ---------------------------- 通用列表与提示 ---------------------------- */
+
+.factory-hint {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.factory-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.factory-qty {
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+}
+
+/* ---------------------------- ① 订单行 ---------------------------- */
+
+.factory-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #E4E4E9);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.factory-line[data-status="grouped"] {
+  opacity: .62;
+}
+
+.factory-line__emoji {
+  flex: none;
+  font-size: 22px;
+}
+
+.factory-line__main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.factory-line__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: var(--weight-medium);
+}
+
+.factory-line__meta {
+  margin: 2px 0 0;
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.factory-line__side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+/* ---------------------------- ② 待确认池 ---------------------------- */
+
+.factory-task {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #E4E4E9);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.factory-task[data-status="aggregated"] {
+  border-left-color: var(--color-success);
+  opacity: .72;
+}
+
+.factory-task__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.factory-task__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: var(--weight-semibold);
+}
+
+.factory-task__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.factory-task__item {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  font-size: 12px;
+}
+
+.factory-task__meta {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+}
+
+/* ---------------------------- ③ 生产批次 ---------------------------- */
+
+.factory-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.factory-batch {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #E4E4E9);
+  border-top: 3px solid var(--color-border-strong, #8A8A94);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.factory-batch--queued { border-top-color: var(--color-brand-500); }
+.factory-batch--running { border-top-color: var(--color-accent-500); }
+.factory-batch--done { border-top-color: var(--color-success); }
+.factory-batch--canceled { border-top-color: var(--color-border-strong, #8A8A94); opacity: .6; }
+
+.factory-batch__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.factory-batch__emoji {
+  flex: none;
+  font-size: 22px;
+}
+
+.factory-batch__ident {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.factory-batch__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--weight-semibold);
+}
+
+.factory-batch__id {
+  margin: 2px 0 0;
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.factory-batch__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin-top: var(--space-2);
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+}
+
+.factory-batch__facts strong {
+  color: var(--color-text, #16161A);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-batch__sources {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  list-style: none;
+}
+
+.factory-batch__sources li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+}
+
+.factory-batch__source-qty {
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-batch__source-due {
+  margin-left: auto;
+  color: var(--color-text-muted, #6B6B75);
+}
+
+.factory-batch__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* 状态标签色调（复用 .tag 基础样式） */
+.tag--queued { background: var(--color-brand-50); color: var(--color-brand-600); }
+.tag--running { background: var(--color-accent-50); color: var(--color-accent-600); }
+.tag--done { background: #E9F7EE; color: var(--color-success); }
+.tag--canceled { background: var(--color-bg); color: var(--color-text-muted, #6B6B75); }
+.tag--muted { background: var(--color-bg); color: var(--color-text-muted, #6B6B75); }
+
+/* ---------------------------- 完工弹层 ---------------------------- */
+
+.factory-complete {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.factory-complete__hint {
+  margin: 0;
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 实时差额提示：默认警示色，数量对上时转成功色（弹层的提交按钮同步置灰/放开） */
+.factory-complete__diff {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg, #FFF6E5);
+  color: var(--color-warning, #B26A00);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-complete__diff.is-ok {
+  background: #E9F7EE;
+  color: var(--color-success, #1F7A43);
+}
+
+/* ---------------------------- 分批报工进度（批次卡内） ---------------------------- */
+
+.factory-report {
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+}
+
+.factory-report__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+
+.factory-report__text {
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-report__detail {
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-report__bar {
+  margin-top: var(--space-2);
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border, #E4E4E9);
+  overflow: hidden;
+}
+
+.factory-report__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-500, #E07A2F);
+}
+
+/* ---------------------------- ④ 库存联动建议（方案 A） ---------------------------- */
+
+.factory-linkage .section__head {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+.factory-linkage__total {
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.factory-linkage__row {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #E4E4E9);
+  border-left: 3px solid var(--color-border-strong, #8A8A94);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+/* 三态色调：红 = 低于安全线；其余按「要动 / 不用动」递减视觉权重 */
+.factory-linkage__row--below {
+  border-left-color: var(--color-danger);
+  background: var(--color-danger-bg);
+}
+
+.factory-linkage__row--stockUp { border-left-color: var(--color-brand-500); }
+.factory-linkage__row--replenish { border-left-color: var(--color-warning); }
+.factory-linkage__row--enough { border-left-color: var(--color-success); opacity: .78; }
+
+.factory-linkage__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.factory-linkage__emoji {
+  flex: none;
+  font-size: 22px;
+}
+
+.factory-linkage__ident {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.factory-linkage__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.factory-linkage__meta {
+  margin: 2px 0 0;
+  color: var(--color-text-muted, #6B6B75);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.factory-linkage__suggest {
+  margin: var(--space-2) 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.factory-linkage__row--below .factory-linkage__suggest {
+  color: var(--color-danger);
+  font-weight: var(--weight-medium);
+}
+
+/* 联动状态标签（复用 .tag 基础样式） */
+.tag--linkage-below { background: var(--color-danger-bg); color: var(--color-danger); }
+.tag--linkage-stockUp { background: var(--color-brand-50); color: var(--color-brand-600); }
+.tag--linkage-replenish { background: var(--color-warning-bg); color: var(--color-warning); }
+.tag--linkage-enough { background: #E9F7EE; color: var(--color-success); }
+
+/* ---------------------------- 桌面端 ---------------------------- */
+
+@media (min-width: 768px) {
+  .factory-page {
+    padding-bottom: var(--space-8);
+  }
+
+  .factory-overview {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .factory-list {
+    gap: var(--space-3);
+  }
+
+  .factory-line {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .factory-task,
+  .factory-batch {
+    padding: var(--space-4);
+  }
+
+  .factory-linkage__row {
+    padding: var(--space-3) var(--space-4);
+  }
+}
+
+/* ---- P4：生产建议量 ---- */
+.factory-plan__total {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-plan__row {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-accent-500);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.factory-plan__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.factory-plan__emoji {
+  font-size: var(--font-size-20);
+  line-height: 1;
+}
+
+.factory-plan__ident {
+  flex: 1;
+  min-width: 0;
+}
+
+.factory-plan__title {
+  margin: 0;
+  font-size: var(--font-size-14);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.factory-plan__qty {
+  margin: 2px 0 0;
+  color: var(--color-brand-600);
+  font-size: var(--font-size-16);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-plan__formula {
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.factory-plan__basis,
+.factory-plan__note {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+}
+
+.factory-plan__warn {
+  margin: var(--space-2) 0 0;
+  color: var(--color-danger);
+  font-size: var(--font-size-13);
+  font-weight: var(--weight-semibold);
+}

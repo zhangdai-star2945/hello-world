@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#FF5C39" />
+    <meta name="description" content="定期购 · 定期采购与条件触发：到点自动买，价格达标再入手，采购有计划。" />
+    <meta name="format-detection" content="telephone=no" />
+    <title>定期购 · 定期采购与条件触发</title>
+
+    <!-- 样式按层引入，顺序不可调换：令牌 → 基础 → 布局 → 组件 → 页面 → 响应式 -->
+    <link rel="stylesheet" href="./src/styles/tokens.css" />
+    <link rel="stylesheet" href="./src/styles/base.css" />
+    <link rel="stylesheet" href="./src/styles/layout.css" />
+    <link rel="stylesheet" href="./src/styles/components.css" />
+    <link rel="stylesheet" href="./src/styles/pages.css" />
+    <!-- CR-02：展示页样式按「页面族」拆分，供并行开发互不冲突（G 负责 catalog，H 负责 member） -->
+    <link rel="stylesheet" href="./src/styles/pages-catalog.css" />
+    <link rel="stylesheet" href="./src/styles/pages-member.css" />
+    <!-- CR-03 定期购：新页面族样式，插在 pages 层之后、responsive 之前 -->
+    <link rel="stylesheet" href="./src/styles/pages-plan.css" />
+  <link rel="stylesheet" href="./src/styles/pages-demands.css" />
+    <!-- CR-04 生产端：新页面族样式 -->
+    <link rel="stylesheet" href="./src/styles/pages-factory.css" />
+    <!-- CR-05 B 端商品管理：新页面族样式 -->
+    <link rel="stylesheet" href="./src/styles/pages-admin.css" />
+    <!-- C 端「发布闲置」：新页面族样式 -->
+    <link rel="stylesheet" href="./src/styles/pages-idle.css" />
+    <link rel="stylesheet" href="./src/styles/pages-product.css" />
+    <link rel="stylesheet" href="./src/styles/responsive.css" />
+
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%9B%8D%EF%B8%8F%3C/text%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <a class="skip-link" href="#view">跳到主要内容</a>
+
+    <div id="app" class="app">
+      <!-- 顶部导航壳：移动端标题栏 + 桌面端顶部导航（互斥由 responsive.css 控制） -->
+      <div id="app-header" class="app-header-slot"></div>
+
+      <!-- 页面挂载点：#view 即 01 §2.4 约定的页面根节点，路由会改写 class 为 page page--{pageId} -->
+      <main id="view" class="page page--home" tabindex="-1" aria-busy="false">
+        <!-- 首屏防白屏占位：main.js 渲染首个页面后移除 -->
+        <div id="boot-placeholder" class="boot" role="status" aria-live="polite">
+          <p class="boot__logo" aria-hidden="true">🛍️</p>
+          <p class="boot__title">定期购</p>
+          <p class="boot__sub">正在准备工作区…</p>
+          <div class="skeleton-grid" aria-hidden="true">
+            <div class="skeleton skeleton--square"></div>
+            <div class="skeleton skeleton--square"></div>
+          </div>
+        </div>
+        <noscript>
+          <div class="boot">
+            <p class="boot__title">需要启用 JavaScript</p>
+            <p class="boot__sub">定期购是原生 ES Modules 单页应用，请在浏览器设置中启用 JavaScript 后刷新页面。</p>
+          </div>
+        </noscript>
+      </main>
+
+      <!-- 桌面端页脚（移动端隐藏） -->
+      <footer id="app-footer" class="app-footer">
+        <p>定期购 · 演示项目</p>
+        <nav aria-label="页脚导航">
+          <a href="#/not-found?doc=about">关于</a>
+          <a href="#/not-found?doc=terms">用户服务协议</a>
+          <a href="#/not-found?doc=privacy">隐私政策</a>
+        </nav>
+      </footer>
+
+      <!-- 移动端底部 TabBar -->
+      <div id="tabbar-root" class="tabbar-slot"></div>
+
+      <!-- 常驻容器：跨页面不重建 -->
+      <div id="toast-root" class="toast-root" data-role="toast-root" aria-live="polite" aria-atomic="true"></div>
+      <div id="modal-root" class="modal-root" data-role="modal-root"></div>
+    </div>
+
+    <script type="module" src="./src/js/main.js"></script>
+  </body>
+</html>

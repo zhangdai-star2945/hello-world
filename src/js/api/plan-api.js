@@ -1,0 +1,983 @@
+/**
+ * 定期购 · 计划数据服务（api 层，唯一写库入口）
+ * 与 mock-api 同一契约：所有方法返回 { ok, data, error } 信封，失败 resolve、不 throw。
+ * 分工：core/plan.js 管模型、core/market.js 管市场演化、core/plan-engine.js 管决策，
+ *       本模块只负责「读写存储 + 调用领域纯函数 + 把副作用执行掉（下单 / 记日志）」。
+ * 口径来源：docs/09-plan-design.md §3.4
+ */
+
+import {
+  MESSAGES,
+  PENDING_STATUS,
+  STORAGE_KEYS,
+  storageKey,
+} from '../core/constants.js';
+import api from './mock-api.js';
+import { local } from './storage.js';
+import { marketSnapshot, priceSeries, createClock, clockNow, formatClockDate, formatDayShort, clockDayOf } from '../core/market.js';
+import {
+  DAY_MS,
+  PLAN_LIMITS,
+  PLAN_STATUS,
+  PLAN_ACTION,
+  createEmptyPlan,
+  createCondition,
+  normalizePlan,
+  validatePlan,
+  planIdOf,
+  pendingIdOf,
+  computeNextRun,
+  runWindow,
+  isDue,
+  scheduleText,
+  planSummaryText,
+  conditionsText,
+  conditionText,
+} from '../core/plan.js';
+import { planCycle, decide, evaluateConditions, isDueAt } from '../core/plan-engine.js';
+
+const ok = (data) => ({ ok: true, data, error: null });
+const fail = (code, message) => ({ ok: false, data: null, error: { code, message } });
+
+const MESSAGES_PLAN = {
+  loginRequired: MESSAGES.common.loginRequired,
+  notFound: '定期采购任务不存在或已被删除',
+  pendingNotFound: '待确认采购单不存在或已处理',
+  productNotFound: MESSAGES.product.notFound,
+  saveFailed: '保存失败，请检查填写内容后重试',
+};
+
+/* ================================================================== *
+ * 一、基础读写
+ * ================================================================== */
+
+async function requireUser() {
+  const restored = await api.restoreSession();
+  const data = restored && restored.ok ? restored.data : null;
+  if (!data || !data.session || !data.user) return { user: null, error: fail('UNAUTHORIZED', MESSAGES_PLAN.loginRequired) };
+  return { user: data.user, error: null };
+}
+
+const readArray = (key) => {
+  const raw = local.get(key, []);
+  return Array.isArray(raw) ? raw : [];
+};
+
+const readPlans = (userId) => readArray(storageKey.plans(userId));
+const writePlans = (userId, plans) => local.set(storageKey.plans(userId), plans.slice(0, PLAN_LIMITS.MAX_PLANS));
+const readPending = (userId) => readArray(storageKey.planPending(userId));
+const writePending = (userId, list) => local.set(storageKey.planPending(userId), list.slice(0, 100));
+const readLogs = (userId) => readArray(storageKey.planLogs(userId));
+const writeLogs = (userId, logs) => local.set(storageKey.planLogs(userId), logs.slice(0, PLAN_LIMITS.LOG_MAX));
+
+const catalog = () => {
+  const raw = local.get(STORAGE_KEYS.products, []);
+  return Array.isArray(raw) ? raw : [];
+};
+const findProduct = (productId) => catalog().find((item) => item.id === productId) || null;
+
+/** 旧全局时钟的归主：仅用于「未登录 / 无 userId」时读回退值，避免出现空键 */
+const LEGACY_OWNER = '__legacy__';
+
+/** 从存储里的 session 记录取 userId（只读，不写任何东西） */
+function currentUserId() {
+  try {
+    const record = local.get(STORAGE_KEYS.session, null);
+    if (record && typeof record === 'object' && record.userId) return String(record.userId);
+  } catch (error) {
+    /* 读会话失败按未登录处理 */
+  }
+  return null;
+}
+
+/**
+ * 计划时钟（**按账号各存一份**，DESIGN-GAP-07 修复）。
+ * - 读写都在本模块：key = sxg:clock:<userId>
+ * - 兼容：某账号还没有自己的键时，**回退读一次**旧的全局键 sxg:clock 作为初值（不删旧键）
+ * - 首次访问且没有任何历史时，以「今天 00:00」为基准建立（第 N 天 = 今天 + N 天）
+ */
+function readClock(userId) {
+  const owner = String(userId || currentUserId() || LEGACY_OWNER);
+  const raw = local.get(storageKey.clock(owner), null);
+  if (raw && typeof raw === 'object' && typeof raw.baseTs === 'number' && Number.isFinite(raw.baseTs)) {
+    return createClock(raw.baseTs, raw.day || 0);
+  }
+  // 回退：旧全局时钟（老数据里可能已有；只读不删，也不写回该键）
+  const legacy = local.get(STORAGE_KEYS.clock, null);
+  if (legacy && typeof legacy === 'object' && typeof legacy.baseTs === 'number' && Number.isFinite(legacy.baseTs)) {
+    return createClock(legacy.baseTs, legacy.day || 0);
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return createClock(today.getTime(), 0);
+}
+
+/** 写入某账号的时钟（**只写按账号键**；旧全局键一律不动） */
+const writeClock = (userId, clock) => {
+  const owner = String(userId || currentUserId() || LEGACY_OWNER);
+  const next = createClock(clock && clock.baseTs, clock && clock.day);
+  local.set(storageKey.clock(owner), next);
+  return next;
+};
+
+/** 枚举「有定期购任务的账号」：扫描 sxg:plans:<userId>，空任务表不算（避免空转） */
+function accountsWithPlans() {
+  const ids = new Set();
+  for (const key of local.keys()) {
+    if (!key.startsWith(STORAGE_KEYS.plansPrefix)) continue;
+    const userId = key.slice(STORAGE_KEYS.plansPrefix.length);
+    if (!userId) continue;
+    if (readArray(storageKey.plans(userId)).length) ids.add(userId);
+  }
+  return Array.from(ids).sort();
+}
+
+/** 逐条追加执行记录（新的在前） */
+function appendLogs(userId, entries) {
+  if (!entries || !entries.length) return [];
+  const logs = readLogs(userId);
+  const created = entries.map((entry, index) => ({
+    id: 'LG' + String(entry.at) + '-' + index + '-' + Math.random().toString(36).slice(2, 6),
+    clockDay: entry.clockDay,
+    at: entry.at,
+    planId: entry.planId,
+    planName: entry.planName,
+    outcome: entry.outcome,
+    message: entry.message,
+    totalCents: Number.isFinite(entry.totalCents) ? entry.totalCents : null,
+    orderId: entry.orderId || null,
+  }));
+  writeLogs(userId, [...created.reverse(), ...logs]);
+  return created;
+}
+
+/* ================================================================== *
+ * 二、视图装配（页面只消费这一层，不再自己拼装领域数据）
+ * ================================================================== */
+
+/** 把 plan 装配成页面视图：附商品快照、市场行情、走势、文案 */
+function planView(plan, clock, logs) {
+  const product = findProduct(plan.productId);
+  const nowTs = clockNow(clock);
+  const day = clock.day;
+  const market = product ? marketSnapshot(product, { day, specId: plan.specId }) : null;
+  const window = runWindow(plan);
+  const evaluations = product
+    ? evaluateConditions(plan, { nowTs, day, baseTs: clock.baseTs, product, market, plan, lastPurchasedAt: plan.lastPurchasedAt })
+    : { ok: false, results: [], matchedText: '商品已下架' };
+  const lastLog = (logs || []).find((item) => item.planId === plan.id) || null;
+  return {
+    ...plan,
+    product: product
+      ? { id: product.id, title: product.title, emoji: product.emoji, categoryId: product.categoryId, specLabel: (market && market.specLabel) || product.specLabel || '' }
+      : { id: plan.productId, title: '商品已下架', emoji: '🚫', categoryId: '', specLabel: '' },
+    market,
+    series: product ? priceSeries(product, { day, days: 14, specId: plan.specId }) : [],
+    evaluated: { ok: evaluations.ok, results: evaluations.results, matchedText: evaluations.matchedText, mode: evaluations.mode },
+    texts: {
+      schedule: scheduleText(plan),
+      conditions: conditionsText(plan),
+      summary: planSummaryText(plan),
+      nextRun: Number.isFinite(plan.nextRunAt) ? formatClockDate(plan.nextRunAt) : '无后续周期',
+      window: Number.isFinite(plan.nextRunAt)
+        ? formatDayShort(window.start) + ' ~ ' + formatDayShort(window.end)
+        : '—',
+    },
+    due: isDue(plan, nowTs),
+    lastLog,
+  };
+}
+
+/** 概览统计 + 采购日历（都以「计划时钟」为准） */
+function buildOverview(userId, clock, plans, pending, logs) {
+  const nowTs = clockNow(clock);
+  const nowDate = new Date(nowTs);
+  const year = nowDate.getFullYear();
+  const month = nowDate.getMonth();
+  const monthStart = new Date(year, month, 1, 0, 0, 0, 0).getTime();
+  const monthEnd = new Date(year, month + 1, 0, 23, 59, 59, 999).getTime();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const calendar = [];
+  for (let date = 1; date <= daysInMonth; date += 1) {
+    const ts = new Date(year, month, date, 0, 0, 0, 0).getTime();
+    calendar.push({ day: date, dateText: formatDayShort(ts), ts, status: ts <= nowTs ? 'past' : 'future', items: [], plannedCents: 0 });
+  }
+  const slotOf = (ts) => calendar.find((slot) => ts >= slot.ts && ts < slot.ts + DAY_MS);
+
+  let monthPlannedCount = 0;
+  let monthPlannedCents = 0;
+  const activePlans = plans.filter((plan) => plan.status === PLAN_STATUS.active);
+  for (const plan of activePlans) {
+    const product = findProduct(plan.productId);
+    // 用「无历史」的副本推演本月的周期点
+    const probe = { ...plan, lastRunAt: null };
+    // 关键：不得把计划点回推到任务创建之前（会凭空出现「未执行」的幽灵计划点）
+    const floorTs = Math.max(monthStart, plan.createdAt || monthStart);
+    let guard = 0;
+
+    const put = (ts) => {
+      const slot = slotOf(ts);
+      if (!slot) return;
+      const market = product ? marketSnapshot(product, { day: clockDayOf(ts, clock.baseTs), specId: plan.specId }) : null;
+      const cents = market ? market.priceCents * plan.qty : 0;
+      slot.items.push({
+        planId: plan.id,
+        planName: plan.name,
+        title: product ? product.title : plan.productId,
+        qty: plan.qty,
+        status: slot.ts < nowTs ? 'missed' : 'planned',
+        cents,
+      });
+      monthPlannedCount += 1;
+      monthPlannedCents += cents;
+    };
+
+    if (plan.schedule.kind === 'interval') {
+      // 间隔型的相位由 nextRunAt 决定：先回退到「不早于创建时」的最早点，再等间距向后铺
+      const every = Math.max(1, Math.round(Number(plan.schedule.everyDays) || 7)) * DAY_MS;
+      let cursor = Number.isFinite(plan.nextRunAt) ? plan.nextRunAt : floorTs;
+      let back = 0;
+      while (cursor - every >= floorTs && back < 60) {
+        cursor -= every;
+        back += 1;
+      }
+      while (Number.isFinite(cursor) && cursor <= monthEnd && guard < 40) {
+        if (cursor >= floorTs) put(cursor);
+        cursor += every;
+        guard += 1;
+      }
+    } else {
+      let cursor = computeNextRun(probe, floorTs - 1);
+      while (Number.isFinite(cursor) && cursor <= monthEnd && guard < 40) {
+        if (cursor >= floorTs) put(cursor);
+        cursor = computeNextRun(probe, cursor);
+        guard += 1;
+      }
+    }
+  }
+
+  // 已执行：把日志落回日历槽位，覆盖 missed
+  const monthLogs = logs.filter((log) => log.at >= monthStart && log.at <= monthEnd);
+  for (const log of monthLogs) {
+    const slot = slotOf(log.at);
+    if (!slot) continue;
+    const hit = slot.items.find((item) => item.planId === log.planId);
+    if (hit) hit.status = log.outcome === 'auto-ordered' || log.outcome === 'pending' ? 'done' : hit.status;
+  }
+  // 汇总每个日历格的状态：done（已执行）> 今天 > planned / missed / 空
+  for (const slot of calendar) {
+    const hasDone = slot.items.some((item) => item.status === PENDING_STATUS.done);
+    const isToday = nowTs >= slot.ts && nowTs < slot.ts + DAY_MS;
+    if (hasDone) slot.status = 'done';
+    else if (isToday) slot.status = 'today';
+    else if (slot.items.length) slot.status = slot.ts < nowTs ? 'missed' : 'planned';
+    else slot.status = slot.ts < nowTs ? 'past' : 'future';
+  }
+
+  const monthDone = monthLogs.filter((log) => log.outcome === 'auto-ordered');
+  const stats = {
+    activeCount: activePlans.length,
+    pausedCount: plans.filter((plan) => plan.status === PLAN_STATUS.paused).length,
+    doneCount: plans.filter((plan) => plan.status === PLAN_STATUS.done).length,
+    pendingCount: pending.filter((item) => item.status === PENDING_STATUS.open).length,
+    monthPlannedCount,
+    monthPlannedCents,
+    monthDoneCount: monthDone.length,
+    monthSpentCents: monthDone.reduce((sum, log) => sum + (log.totalCents || 0), 0),
+    autoCount: logs.filter((log) => log.outcome === 'auto-ordered').length,
+    confirmCount: logs.filter((log) => log.outcome === 'pending').length,
+    monthLabel: year + ' 年 ' + (month + 1) + ' 月',
+    logCount: logs.length,
+  };
+  return { stats, calendar };
+}
+
+/* ================================================================== *
+ * 三、对外接口
+ * ================================================================== */
+
+export async function getClock(userId) {
+  const clock = readClock(userId);
+  const summary = clockSummary();
+  return ok({
+    clock,
+    nowTs: clockNow(clock),
+    day: clock.day,
+    dateText: formatClockDate(clockNow(clock)),
+    // 多账号视角（DESIGN-GAP-07）：生产端据此消歧「第 N 天」——
+    // 各账号时钟不同 → dayMin/dayMax 不同、uniform=false
+    dayMin: summary.dayMin,
+    dayMax: summary.dayMax,
+    uniform: summary.uniform,
+    accountCount: summary.accountCount,
+    scope: summary.scope,
+    perAccount: summary.perAccount,
+    accounts: summary.accounts,
+    own: summary.own,
+    rangeDateText: summary.dateText,
+  });
+}
+
+/** 推进计划时钟（并按补跑规则立刻执行一次检查） */
+export async function advanceClock(days = 1, options = {}) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const step = Math.max(0, Math.min(365, Math.round(Number(days) || 0)));
+  const clock = readClock(userId);
+  const next = writeClock(userId, createClock(clock.baseTs, clock.day + step));
+  if (options.runCheck === false) return ok({ clock: next, ranCheck: null });
+  const check = await runCheck({ catchUp: true, userId });
+  return ok({ clock: next, ranCheck: check.ok ? check.data : null });
+}
+
+export async function resetClock() {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const clock = writeClock(guard.user.id, createClock(today.getTime(), 0));
+  return ok({ clock });
+}
+
+export async function getOverview() {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const clock = readClock(userId);
+  const logs = readLogs(userId);
+  const plans = readPlans(userId).map((plan) => planView(plan, clock, logs));
+  const pending = readPending(userId).filter((item) => item.status === PENDING_STATUS.open);
+  const { stats, calendar } = buildOverview(userId, clock, plans, pending, logs);
+  return ok({
+    clock: { ...clock, nowTs: clockNow(clock), dateText: formatClockDate(clockNow(clock)), day: clock.day },
+    plans,
+    pending,
+    logs: logs.slice(0, 40),
+    stats,
+    calendar,
+    limits: PLAN_LIMITS,
+  });
+}
+
+export async function getPlan(planId) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const plan = readPlans(guard.user.id).find((item) => item.id === planId);
+  if (!plan) return fail('PLAN_NOT_FOUND', MESSAGES_PLAN.notFound);
+  const clock = readClock(guard.user.id);
+  return ok({ plan: planView(plan, clock, readLogs(guard.user.id)), raw: plan });
+}
+
+/** 新建 / 更新任务（draft.id 为空 = 新建） */
+export async function savePlan(draft = {}) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const clock = readClock(userId);
+  const plans = readPlans(userId);
+  const existing = draft.id ? plans.find((item) => item.id === draft.id) : null;
+  if (draft.id && !existing) return fail('PLAN_NOT_FOUND', MESSAGES_PLAN.notFound);
+  if (!existing && plans.length >= PLAN_LIMITS.MAX_PLANS) {
+    return fail('PLAN_LIMIT', '最多只能创建 ' + PLAN_LIMITS.MAX_PLANS + ' 个定期采购任务');
+  }
+  const product = findProduct(draft.productId);
+  if (!product) return fail('PRODUCT_NOT_FOUND', MESSAGES_PLAN.productNotFound);
+  const spec = (product.specs || []).find((item) => item.id === draft.specId) || (product.specs || [])[0];
+  if (!spec) return fail('SPEC_NOT_FOUND', '该商品暂无可采购规格');
+
+  const base = existing || createEmptyPlan(userId, { id: '', createdAt: clockNow(clock) });
+  const merged = {
+    ...base,
+    ...draft,
+    id: existing ? existing.id : '',
+    userId,
+    specId: spec.id,
+    updatedAt: clockNow(clock),
+  };
+  // 先按原始输入校验（非法输入必须被拒绝，而不是被归一化悄悄「修好」），再归一化后写库
+  const error = validatePlan(merged);
+  if (error) return fail('INVALID_PLAN', error.message);
+  const normalized = normalizePlan(merged);
+
+  if (existing) {
+    const nextRun = shouldRebase(existing, normalized) ? firstRunAt(normalized, clock) : existing.nextRunAt;
+    const updated = { ...existing, ...normalized, nextRunAt: nextRun };
+    writePlans(userId, plans.map((item) => (item.id === existing.id ? updated : item)));
+    appendLogs(userId, [{
+      clockDay: clock.day, at: clockNow(clock), planId: updated.id, planName: updated.name,
+      outcome: 'updated', message: '任务已更新：' + scheduleText(updated), totalCents: null,
+    }]);
+    return ok({ plan: planView(updated, clock, readLogs(userId)) });
+  }
+
+  const nowTs = clockNow(clock);
+  const sameDay = plans.filter((item) => String(item.id).startsWith(planIdOf(nowTs, 1).slice(0, 10))).length;
+  const created = {
+    ...normalized,
+    id: planIdOf(nowTs, sameDay + 1),
+    status: PLAN_STATUS.active,
+    createdAt: nowTs,
+    updatedAt: nowTs,
+    nextRunAt: firstRunAt(normalized, clock),
+  };
+  writePlans(userId, [created, ...plans]);
+  appendLogs(userId, [{
+    clockDay: clock.day, at: nowTs, planId: created.id, planName: created.name,
+    outcome: 'created', message: '新建任务：' + scheduleText(created), totalCents: null,
+  }]);
+  return ok({ plan: planView(created, clock, readLogs(userId)) });
+}
+
+/** 周期或窗口变化时，下一次执行时刻需要重算（避免改完周期还按旧时间跑） */
+function shouldRebase(before, after) {
+  const a = before.schedule || {};
+  const b = after.schedule || {};
+  return (
+    a.kind !== b.kind || a.weekday !== b.weekday || a.monthDay !== b.monthDay ||
+    a.everyDays !== b.everyDays || a.offsetDays !== b.offsetDays || a.hour !== b.hour
+  );
+}
+
+/** 首次执行时刻：间隔型与一次性任务立即到期（演示友好、语义即「立即开始按周期检查」），其余按周期规则推算 */
+function firstRunAt(plan, clock) {
+  const nowTs = clockNow(clock);
+  if (plan.schedule.kind === 'interval') return nowTs;
+  if (plan.schedule.kind === 'once') {
+    const offset = Math.max(0, Math.round(Number(plan.schedule.offsetDays) || 0));
+    const d = new Date(nowTs);
+    d.setHours(plan.schedule.hour, 0, 0, 0);
+    return d.getTime() + offset * DAY_MS;
+  }
+  return computeNextRun({ ...plan, lastRunAt: null }, nowTs);
+}
+
+export async function deletePlan(planId) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const plans = readPlans(userId);
+  if (!plans.some((item) => item.id === planId)) return fail('PLAN_NOT_FOUND', MESSAGES_PLAN.notFound);
+  writePlans(userId, plans.filter((item) => item.id !== planId));
+  writePending(userId, readPending(userId).filter((item) => item.planId !== planId || item.status !== PENDING_STATUS.open));
+  const clock = readClock(userId);
+  appendLogs(userId, [{
+    clockDay: clock.day, at: clockNow(clock), planId, planName: (plans.find((p) => p.id === planId) || {}).name || '',
+    outcome: 'deleted', message: '任务已删除', totalCents: null,
+  }]);
+  return ok({ removed: true });
+}
+
+export async function setPlanStatus(planId, status) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const next = status === PLAN_STATUS.paused ? PLAN_STATUS.paused : PLAN_STATUS.active;
+  const clock = readClock(userId);
+  const plans = readPlans(userId);
+  const plan = plans.find((item) => item.id === planId);
+  if (!plan) return fail('PLAN_NOT_FOUND', MESSAGES_PLAN.notFound);
+  let updated = { ...plan, status: next, pausedReason: next === PLAN_STATUS.paused ? '用户手动暂停' : '' };
+  if (next === PLAN_STATUS.active) {
+    // 从暂停恢复：若计划时刻已过，重新对齐到未来，避免一次性补出一堆订单
+    const nowTs = clockNow(clock);
+    const window = runWindow(plan);
+    if (!Number.isFinite(plan.nextRunAt) || nowTs > window.end) updated = { ...updated, nextRunAt: computeNextRun({ ...updated, lastRunAt: null }, nowTs) };
+  }
+  writePlans(userId, plans.map((item) => (item.id === planId ? updated : item)));
+  appendLogs(userId, [{
+    clockDay: clock.day, at: clockNow(clock), planId, planName: updated.name,
+    outcome: next === PLAN_STATUS.paused ? 'paused' : 'resumed',
+    message: next === PLAN_STATUS.paused ? '任务已暂停' : '任务已恢复',
+    totalCents: null,
+  }]);
+  return ok({ plan: planView(updated, clock, readLogs(userId)) });
+}
+
+/** 试算：用当前市场与当前条件评估一次，不落库、不记日志 */
+export async function simulate(draft = {}) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const clock = readClock(guard.user.id);
+  const product = draft.productId ? findProduct(draft.productId) : null;
+  if (!product) return fail('PRODUCT_NOT_FOUND', MESSAGES_PLAN.productNotFound);
+  const plan = normalizePlan({ ...createEmptyPlan(guard.user.id), ...draft, productId: product.id });
+  const market = marketSnapshot(product, { day: clock.day, specId: plan.specId });
+  const decision = decide({
+    plan,
+    context: {
+      nowTs: clockNow(clock), day: clock.day, baseTs: clock.baseTs, product, market, plan,
+      lastPurchasedAt: draft.lastPurchasedAt || null,
+    },
+    unitPriceCents: market.priceCents,
+  });
+  return ok({
+    decision,
+    market,
+    clock: { ...clock, nowTs: clockNow(clock), day: clock.day, dateText: formatClockDate(clockNow(clock)) },
+  });
+}
+
+/**
+ * 执行一次检查（触发点：页面加载 / 推进时钟 / 用户点「立即检查」/ 生产端推进全部账号）
+ * 补跑规则见 docs/09-plan-design.md §5：每个周期用该周期当日的市场快照评估。
+ *
+ * **参数化（DESIGN-GAP-07 修复的关键）**：`options.userId` 指定对**哪个账号**执行检查。
+ * 生产端要跑别的账号的检查时，**只用这个参数** —— 绝不切换登录态 / 改 session / 以他人身份登录。
+ * 不传时按当前登录账号（买家端行为不变）。
+ * 另外提供显式「无鉴权核心」`runCheckFor(userId, options)`，供内部循环调用（不读会话、不写会话）。
+ */
+async function runCheckFor(userId, options = {}) {
+  const owner = String(userId || '');
+  if (!owner) return fail('UNAUTHORIZED', MESSAGES_PLAN.loginRequired);
+  const clock = readClock(owner);
+  const nowTs = clockNow(clock);
+  const plans = readPlans(userId);
+  const pending = readPending(userId);
+  const logEntries = [];
+  const executed = [];
+  const pendings = [];
+  const skipped = [];
+  let catchUpCount = 0;
+  let preordered = 0;
+  const touched = new Map();
+
+  const targets = plans.filter((plan) => (options.planId ? plan.id === options.planId : true));
+  for (const plan of targets) {
+    if (plan.status === PLAN_STATUS.done) continue;
+    const product = findProduct(plan.productId);
+    if (!product) {
+      if (isDue(plan, nowTs)) {
+        logEntries.push({
+          clockDay: clock.day, at: nowTs, planId: plan.id, planName: plan.name,
+          outcome: 'skipped', message: '商品已下架，任务无法执行', totalCents: null,
+        });
+      }
+      continue;
+    }
+    if (!isDue(plan, nowTs)) continue;
+
+    const marketAt = (day) => marketSnapshot(product, { day, specId: plan.specId });
+    const cycle = planCycle(plan, {
+      nowTs,
+      baseTs: clock.baseTs,
+      product,
+      marketAt,
+      maxCycles: PLAN_LIMITS.CATCH_UP_MAX,
+    });
+    if (!cycle.decisions.length) continue;
+
+    let spent = 0;
+    let runCount = plan.runCount || 0;
+    let lastUnitPrice = plan.lastUnitPriceCents;
+    let lastPurchasedAt = plan.lastPurchasedAt;
+    const decisions = cycle.decisions;
+
+    for (let index = 0; index < decisions.length; index += 1) {
+      const decision = decisions[index];
+      const isLast = index === decisions.length - 1;
+      if (decision.action === 'skip') {
+        if (decision.catchUp) continue; // 补跑途中的历史未满足周期不刷屏
+        if (decision.skipReason === 'paused') continue;
+        skipped.push(decision);
+        if (isLast) {
+          logEntries.push({
+            clockDay: clock.day, at: nowTs, planId: plan.id, planName: plan.name,
+            outcome: decision.skipReason === 'condition-unmet' ? 'condition-unmet' : 'skipped',
+            message: decision.message, totalCents: null,
+          });
+        }
+        continue;
+      }
+
+      if (decision.action === 'confirm') {
+        const duplicate = pending.find(
+          (item) => item.status === PENDING_STATUS.open && item.planId === plan.id && item.at === decision.nextRunAt,
+        );
+        if (!duplicate) {
+          const sequence = pending.filter((item) => String(item.id).startsWith(pendingIdOf(decision.nextRunAt, 1).slice(0, 10))).length + 1;
+          const record = {
+            id: pendingIdOf(decision.nextRunAt, sequence),
+            planId: plan.id,
+            planName: plan.name,
+            productId: plan.productId,
+            specId: plan.specId,
+            title: product.title,
+            emoji: product.emoji,
+            specLabel: ((product.specs || []).find((item) => item.id === plan.specId) || {}).label || product.specLabel || '',
+            qty: decision.qty,
+            unitPriceCents: decision.unitPriceCents,
+            totalCents: decision.totalCents,
+            reason: decision.message,
+            matchedSummary: decision.results,
+            clockDay: clock.day,
+            at: decision.nextRunAt,
+            status: 'open',
+          };
+          pending.unshift(record);
+          pendings.push(record);
+        }
+        if (decision.catchUp) catchUpCount += 1;
+        logEntries.push({
+          clockDay: clock.day, at: decision.nextRunAt, planId: plan.id, planName: plan.name,
+          outcome: 'pending',
+          message: '生成待确认采购单：' + (product.title || plan.productId) + ' × ' + decision.qty + '（' + decision.message + '）',
+          totalCents: decision.totalCents,
+        });
+        continue;
+      }
+
+      // action === 'auto'
+      const created = await api.createOrderFromPlan({
+        items: [{ productId: plan.productId, specId: plan.specId, qty: decision.qty, unitPriceCents: decision.unitPriceCents }],
+        source: { planId: plan.id, planName: plan.name },
+        at: decision.nextRunAt,
+        // 关键：把订单记到**任务所属账号**名下。生产端推进全部账号时，
+        // 这里是"替别的账号跑检查"，绝不能靠切换登录态来实现（session 全程不变）。
+        ownerUserId: userId,
+      });
+      if (!created.ok) {
+        // CR03-BATCH-BYPASS-01：批次售罄时**不再报错丢弃需求**，改为排队预定（需求不丢）
+        if (created.error && created.error.code === 'QTY_STOCK') {
+          const preorder = await api.createPreorder({
+            productId: plan.productId,
+            specId: plan.specId,
+            qty: decision.qty,
+            planId: plan.id,
+            ownerUserId: userId,
+          });
+          if (preorder.ok) {
+            preordered += 1;
+            logEntries.push({
+              clockDay: clock.day, at: decision.nextRunAt, planId: plan.id, planName: plan.name,
+              outcome: 'preordered',
+              message: '已转预定（本批次售罄）：' + (product.title || plan.productId) + ' × ' + decision.qty
+                + '，预定单 ' + preorder.data.preorder.id + '，等到货按 FIFO 履约',
+              totalCents: null,
+              preorderId: preorder.data.preorder.id,
+            });
+            continue;
+          }
+          logEntries.push({
+            clockDay: clock.day, at: decision.nextRunAt, planId: plan.id, planName: plan.name,
+            outcome: 'skipped', message: '转预定失败：' + preorder.error.message, totalCents: null,
+          });
+          continue;
+        }
+        logEntries.push({
+          clockDay: clock.day, at: decision.nextRunAt, planId: plan.id, planName: plan.name,
+          outcome: 'skipped', message: '下单失败：' + created.error.message, totalCents: null,
+        });
+        continue;
+      }
+      spent += decision.totalCents;
+      runCount += 1;
+      lastUnitPrice = decision.unitPriceCents;
+      lastPurchasedAt = decision.nextRunAt;
+      if (decision.catchUp) catchUpCount += 1;
+      executed.push({ decision, order: created.data.order });
+      logEntries.push({
+        clockDay: clock.day, at: decision.nextRunAt, planId: plan.id, planName: plan.name,
+        outcome: 'auto-ordered',
+        message: '自动下单 ' + created.data.order.id + '：' + (product.title || plan.productId) + ' × ' + decision.qty + '（' + decision.message + '）',
+        totalCents: decision.totalCents,
+        orderId: created.data.order.id,
+      });
+    }
+
+    const onceFinished = plan.schedule.kind === 'once' && (!Number.isFinite(cycle.nextRunAt) || cycle.cycles > 0);
+    const updated = {
+      ...plan,
+      status: onceFinished ? PLAN_STATUS.done : plan.status,
+      nextRunAt: Number.isFinite(cycle.nextRunAt) ? cycle.nextRunAt : null,
+      lastRunAt: cycle.lastRunAt || plan.lastRunAt,
+      lastPurchasedAt: lastPurchasedAt || plan.lastPurchasedAt || null,
+      lastUnitPriceCents: lastUnitPrice !== null && lastUnitPrice !== undefined ? lastUnitPrice : plan.lastUnitPriceCents || null,
+      runCount,
+      spentCents: (plan.spentCents || 0) + spent,
+      updatedAt: nowTs,
+    };
+    touched.set(plan.id, updated);
+    if (onceFinished) {
+      logEntries.push({
+        clockDay: clock.day, at: nowTs, planId: plan.id, planName: plan.name,
+        outcome: 'once-done', message: '一次性任务已执行完毕，任务自动完成', totalCents: null,
+      });
+    }
+  }
+
+  if (touched.size) writePlans(userId, plans.map((plan) => touched.get(plan.id) || plan));
+  writePending(userId, pending);
+  appendLogs(userId, logEntries);
+
+  return ok({
+    ran: true,
+    executed,
+    pendings,
+    preordered,
+    skipped,
+    logs: logEntries,
+    catchUpCount,
+    clock: { ...clock, nowTs, day: clock.day, dateText: formatClockDate(nowTs) },
+  });
+}
+
+/** 对外入口：鉴权后转调 runCheckFor（`options.userId` 只允许生产端的全局接口内部使用） */
+export async function runCheck(options = {}) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const requested = options && options.userId ? String(options.userId) : '';
+  // 只有「推进全部账号」这类全局入口才会带 userId；带的时候仍要求调用者是已登录用户
+  return runCheckFor(requested || guard.user.id, options);
+}
+
+/* ------------------------------------------------------------------ *
+ * 三之二、全局视角：推进「全部账号」的时钟（DESIGN-GAP-07 修复）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 多账号时钟摘要：给生产端顶部时钟条用（各账号天数可能不同）。
+ *
+ * 口径（用户 2026-10-11 裁定）：**以「有定期购任务的账号」为主显示范围** ——
+ * 没有任务的账号永远停在第 0 天，把它们算进来会让范围永远从 0 开始、毫无信息量。
+ * `scope` 字段明确告诉页面当前用的是哪个口径；`uniform` 为真时页面才退化成单值。
+ */
+function clockSummary() {
+  const ids = accountsWithPlans();
+  const days = ids.map((userId) => ({ userId, day: readClock(userId).day })).sort((a, b) => a.day - b.day);
+  const values = days.map((item) => item.day);
+  const dayMin = values.length ? Math.min(...values) : 0;
+  const dayMax = values.length ? Math.max(...values) : 0;
+  // 当前登录账号自己的那一份（有任务时已在 days 里；没有任务时它仍停在自己的天数上）
+  const ownId = currentUserId() || LEGACY_OWNER;
+  const own = { userId: ownId, day: readClock(ownId).day };
+  // 参考日期取「有任务的账号里天数最大的那个」，保证 dateText 与主显示同一条时间线
+  const reference = ids.length ? ids.reduce((best, id) => (readClock(id).day > readClock(best).day ? id : best), ids[0]) : ownId;
+  return {
+    accounts: ids,
+    accountCount: ids.length,
+    scope: ids.length ? 'withPlans' : 'selfOnly',
+    dayMin,
+    dayMax,
+    uniform: ids.length === 0 ? true : dayMin === dayMax,
+    // 各账号明细（页面据此展示范围 + 逐账号列表）
+    perAccount: days,
+    own,
+    day: dayMin,
+    dateText: formatClockDate(clockNow(readClock(reference))),
+  };
+}
+
+/**
+ * 推进**所有有定期购任务的账号**的时钟，并对每个账号各跑一次检查。
+ * 硬要求：**不切换登录态**（不改 session、不以他人身份登录）—— 逐账号调用 runCheckFor(userId)。
+ * @returns {{ ok:true, data:{ days, accounts, ordersCreated, pendingCreated, perAccount, reason } }}
+ */
+export async function advanceAllClocks(days = 1) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const step = Math.max(0, Math.min(365, Math.round(Number(days) || 0)));
+  const ids = accountsWithPlans();
+  const perAccount = [];
+  let ordersCreated = 0;
+  let pendingCreated = 0;
+
+  for (const userId of ids) {
+    const clock = readClock(userId);
+    const next = writeClock(userId, createClock(clock.baseTs, clock.day + step));
+    const check = await runCheckFor(userId, { catchUp: true });
+    const executed = (check.ok && check.data && check.data.executed) || [];
+    const pendings = (check.ok && check.data && check.data.pendings) || [];
+    ordersCreated += executed.length;
+    pendingCreated += pendings.length;
+    perAccount.push({
+      userId,
+      day: next.day,
+      ordersCreated: executed.length,
+      pendingCreated: pendings.length,
+      ok: Boolean(check.ok),
+    });
+  }
+
+  return ok({
+    days: step,
+    accounts: ids.length,
+    ordersCreated,
+    pendingCreated,
+    perAccount,
+    summary: clockSummary(),
+    // 0 笔时页面必须说明原因，不许静默
+    reason: ids.length === 0 ? '当前没有账号存在定期购任务' : '',
+  });
+}
+
+/** 把**所有有定期购任务的账号**的时钟归零（生产端「重置时钟」用；不动它们的任务与订单） */
+export async function resetAllClocks() {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const ids = accountsWithPlans();
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const perAccount = [];
+  for (const userId of ids) {
+    const next = writeClock(userId, createClock(today.getTime(), 0));
+    perAccount.push({ userId, day: next.day });
+  }
+  // 当前登录账号即使没有任务，也把自己的时钟归零（买家端语义一致）
+  if (!ids.includes(guard.user.id)) {
+    const own = writeClock(guard.user.id, createClock(today.getTime(), 0));
+    perAccount.push({ userId: guard.user.id, day: own.day });
+  }
+  return ok({ accounts: perAccount.length, perAccount, summary: clockSummary() });
+}
+
+/** 确认一张待确认采购单 → 立刻生成订单 */
+export async function confirmPending(pendingId) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const list = readPending(userId);
+  const record = list.find((item) => item.id === pendingId);
+  if (!record || record.status !== PENDING_STATUS.open) return fail('PENDING_NOT_FOUND', MESSAGES_PLAN.pendingNotFound);
+  const created = await api.createOrderFromPlan({
+    items: [{ productId: record.productId, specId: record.specId, qty: record.qty, unitPriceCents: record.unitPriceCents }],
+    source: { planId: record.planId, planName: record.planName },
+    at: record.at,
+  });
+  if (!created.ok) return created;
+  const updated = { ...record, status: 'confirmed', orderId: created.data.order.id };
+  writePending(userId, list.map((item) => (item.id === pendingId ? updated : item)));
+  const plans = readPlans(userId);
+  const plan = plans.find((item) => item.id === record.planId);
+  if (plan) {
+    writePlans(userId, plans.map((item) => (item.id === plan.id
+      ? {
+        ...item,
+        runCount: (item.runCount || 0) + 1,
+        spentCents: (item.spentCents || 0) + record.totalCents,
+        lastPurchasedAt: record.at,
+        lastUnitPriceCents: record.unitPriceCents,
+      }
+      : item)));
+  }
+  const clock = readClock(userId);
+  appendLogs(userId, [{
+    clockDay: clock.day, at: clockNow(clock), planId: record.planId, planName: record.planName,
+    outcome: 'auto-ordered',
+    message: '已确认待确认采购单 ' + record.id + ' → 订单 ' + created.data.order.id,
+    totalCents: record.totalCents,
+    orderId: created.data.order.id,
+  }]);
+  return ok({ order: created.data.order, pending: updated });
+}
+
+export async function dismissPending(pendingId) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const list = readPending(userId);
+  const record = list.find((item) => item.id === pendingId);
+  if (!record || record.status !== PENDING_STATUS.open) return fail('PENDING_NOT_FOUND', MESSAGES_PLAN.pendingNotFound);
+  const updated = { ...record, status: 'dismissed' };
+  writePending(userId, list.map((item) => (item.id === pendingId ? updated : item)));
+  const clock = readClock(userId);
+  appendLogs(userId, [{
+    clockDay: clock.day, at: clockNow(clock), planId: record.planId, planName: record.planName,
+    outcome: 'dismissed', message: '已忽略待确认采购单 ' + record.id, totalCents: null,
+  }]);
+  return ok({ pending: updated });
+}
+
+/* ================================================================== *
+ * 四、商品详情页入口 / 导航角标
+ * ================================================================== */
+
+/**
+ * 按商品生成一份默认任务草案
+ * 阈值口径（重要，避免「建了任务却永远触发不了」）：
+ *   取「当前市价 −5%」与「未来 90 天确定性行情最低价的 102%」两者中较低的一个，
+ *   并保证至少比今天低 1 分。市场演化是确定性的，所以这个阈值 100% 可达，
+ *   且不会一建任务就立刻下单（tools/plan-check.mjs 对全部演示商品逐一断言可达性）。
+ */
+export function recommendDraft(productId, options = {}) {
+  const product = findProduct(productId);
+  if (!product) return null;
+  const clock = readClock();
+  const specId = options.specId || ((product.specs || [])[0] || {}).id || '';
+  const market = marketSnapshot(product, { day: clock.day, specId });
+  const today = market.priceCents;
+  let forwardMin = Infinity;
+  for (let offset = 1; offset <= 90; offset += 1) {
+    const snapshot = marketSnapshot(product, { day: clock.day + offset, specId });
+    if (snapshot && snapshot.priceCents < forwardMin) forwardMin = snapshot.priceCents;
+  }
+  // 阈值可达性判据：条件形如「到手价 ≤ 阈值」，所以阈值必须 ≥ 未来 90 天的最低价才会被触发，
+  // 同时必须 < 今天的价格才不至于一建任务就下单。先取「便宜 5%」，够不着就放宽到最低价之上。
+  const toDime = (cents) => Math.round(cents / 10) * 10;
+  let threshold = toDime(today * 0.95);
+  if (Number.isFinite(forwardMin) && forwardMin > threshold) {
+    threshold = Math.min(today - 1, Math.ceil(forwardMin / 10) * 10);
+  }
+  threshold = Math.max(100, threshold);
+  const isoDay = new Date(clockNow(clock)).getDay();
+  return {
+    productId,
+    specId,
+    name: String(product.title || '常购商品').slice(0, 8) + ' · 定期采购',
+    note: '',
+    qty: 1,
+    schedule: { kind: 'weekly', weekday: isoDay === 0 ? 7 : isoDay, monthDay: 1, everyDays: 7, hour: 9, leadDays: 3 },
+    conditions: { mode: 'all', items: [createCondition('price', { op: '<=', value: threshold })] },
+    action: PLAN_ACTION.confirm,
+    guards: { budgetCents: 50000, autoMaxCents: 20000 },
+    product: { title: product.title, emoji: product.emoji, priceCents: market.priceCents },
+  };
+}
+
+/** 商品详情页「加入定期采购」：直接按推荐参数建任务 */
+export async function addFromProduct(params = {}) {
+  const draft = recommendDraft(params.productId, { specId: params.specId });
+  if (!draft) return fail('PRODUCT_NOT_FOUND', MESSAGES_PLAN.productNotFound);
+  return savePlan({
+    ...draft,
+    qty: Math.max(1, Math.min(PLAN_LIMITS.QTY_MAX, Math.round(Number(params.qty) || draft.qty))),
+    name: params.name || draft.name,
+    action: params.action || draft.action,
+  });
+}
+
+/** 导航角标：进行中任务数 + 待确认采购单数 */
+export async function planCount() {
+  const guard = await requireUser();
+  if (guard.error) return ok({ activeCount: 0, pendingCount: 0 });
+  const userId = guard.user.id;
+  const plans = readPlans(userId);
+  const pending = readPending(userId);
+  return ok({
+    activeCount: plans.filter((plan) => plan.status === PLAN_STATUS.active).length,
+    pendingCount: pending.filter((item) => item.status === PENDING_STATUS.open).length,
+  });
+}
+
+export const planApi = {
+  getClock,
+  advanceClock,
+  advanceAllClocks,
+  resetClock,
+  resetAllClocks,
+  getOverview,
+  getPlan,
+  savePlan,
+  deletePlan,
+  setPlanStatus,
+  simulate,
+  runCheck,
+  confirmPending,
+  dismissPending,
+  recommendDraft,
+  addFromProduct,
+  planCount,
+};
+
+export default planApi;

@@ -1,0 +1,206 @@
+/**
+ * 定期购 · 基础层（reset + 排版 + 可访问性焦点）
+ * 移动优先；横向溢出防御见 responsive.css 与 01 §7.4。
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/**
+ * hidden 属性必须始终生效。
+ * 组件层大量使用 `el.hidden = true/false` 控制可见性（空态、面板、联想面板、Modal 等），
+ * 而 `.empty-state { display: flex }` 这类作者样式优先级高于 UA 的 [hidden] 规则，
+ * 会导致「已隐藏但仍渲染」。这里统一兜底，避免各页面重复写 [hidden] 覆盖。
+ */
+[hidden] {
+  display: none !important;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  max-width: 100%;
+}
+
+body {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  font-family: var(--font-sans);
+  font-size: var(--font-size-14);
+  line-height: var(--line-14);
+  color: var(--color-ink-700);
+  background: var(--color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+figure,
+blockquote,
+dl,
+dd {
+  margin: 0;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+h1 {
+  font-size: var(--font-size-20);
+  line-height: var(--line-20);
+  font-weight: var(--weight-bold);
+  color: var(--color-ink-900);
+}
+
+h2 {
+  font-size: var(--font-size-18);
+  line-height: var(--line-18);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+h3 {
+  font-size: var(--font-size-16);
+  line-height: var(--line-16);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink-900);
+}
+
+a {
+  color: var(--color-brand-600);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+img,
+svg {
+  max-width: 100%;
+  display: block;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+}
+
+button[disabled],
+input[disabled],
+select[disabled],
+textarea[disabled] {
+  cursor: not-allowed;
+}
+
+/* ---------- 可访问性：焦点环禁止移除（§8.6） ---------- */
+
+:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+}
+
+/* 仅屏幕阅读器可见 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 跳过导航链接：默认可视隐藏，聚焦时显示（全局首个可聚焦元素） */
+.skip-link {
+  position: absolute;
+  /* QA-13 修复：跳过导航链接同样满足 ≥44px 触控目标 */
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  left: var(--space-4);
+  top: -48px;
+  z-index: var(--z-toast);
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-surface);
+  color: var(--color-brand-600);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-2);
+  transition: top var(--dur-fast) var(--ease-out);
+}
+
+.skip-link:focus {
+  top: var(--space-2);
+}
+
+/* ---------- 通用文本工具 ---------- */
+
+.text-danger {
+  color: var(--color-danger);
+}
+
+.text-muted {
+  color: var(--color-ink-500);
+}
+
+.price {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-brand-600);
+  font-weight: var(--weight-semibold);
+}
+
+.price--current {
+  font-size: var(--font-size-18);
+}
+
+.price--origin {
+  font-size: var(--font-size-12);
+  color: var(--color-ink-500);
+  text-decoration: line-through;
+  font-weight: var(--weight-regular);
+}
+
+.price--lg {
+  font-size: var(--font-size-24);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 动效降级（§8.3 动效纪律） ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,128 @@
+/**
+ * 定期购 · 设计令牌（docs/01-product-design.md §8）
+ * 命名与取值必须与 01 号文档一致，下游不得改写已有令牌名。
+ */
+
+:root {
+  /* ---------- 色彩（§8.1，含与白色的对比度背书） ---------- */
+  --color-brand-50: #FFF2ED;
+  --color-brand-100: #FFE0D6;
+  --color-brand-500: #FF5C39;   /* 3.07:1 仅图形与大号文字 */
+  --color-brand-600: #D63A12;   /* 4.69:1 主按钮底 / 链接 / 价格 */
+  --color-brand-700: #A82C0C;   /* 6.4:1 hover / active */
+  --color-accent-50: #E9F6F4;
+  --color-accent-500: #0E8C7F;
+  --color-accent-600: #0B7A6E;
+  --color-ink-900: #16161A;
+  --color-ink-700: #3A3A44;
+  --color-ink-500: #6A6A75;
+  --color-ink-300: #9A9AA5;     /* 仅装饰，禁止正文 */
+  --color-ink-200: #D8D8DE;
+  --color-ink-100: #EDEDF1;
+  --color-border-strong: #8A8A94;
+  --color-surface: #FFFFFF;
+  --color-bg: #F5F5F7;
+  --color-success: #15803D;
+  --color-warning: #B45309;
+  --color-warning-bg: #FEF6E7;
+  --color-danger: #DC2626;
+  --color-danger-bg: #FEECEC;
+  --color-info: #1D4ED8;
+  --color-overlay: rgba(22, 22, 26, .45);
+
+  /* ---------- 字体（§8.2） ---------- */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-size-12: 12px;
+  --font-size-13: 13px;
+  --font-size-14: 14px;
+  --font-size-15: 15px;
+  --font-size-16: 16px;
+  --font-size-18: 18px;
+  --font-size-20: 20px;
+  --font-size-24: 24px;
+  --font-size-28: 28px;
+  --font-size-32: 32px;
+  --line-12: 18px;
+  --line-13: 20px;
+  --line-14: 22px;
+  --line-15: 24px;
+  --line-16: 24px;
+  --line-18: 26px;
+  --line-20: 28px;
+  --line-24: 32px;
+  --line-28: 36px;
+  --line-32: 40px;
+
+  /* ---------- 圆角 / 阴影 / 间距（§8.3） ---------- */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgba(22, 22, 26, .06);
+  --shadow-2: 0 4px 12px rgba(22, 22, 26, .08);
+  --shadow-3: 0 12px 32px rgba(22, 22, 26, .14);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ---------- 动效 ---------- */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --skeleton-duration: 1.2s;
+
+  /* ---------- 布局尺寸 ---------- */
+  --header-h: 56px;
+  --header-h-desktop: 64px;
+  --tabbar-h: 56px;
+  --tap-min: 44px;
+  --page-pad: 16px;
+  --container-max: 100%;
+  --grid-cols: 2;
+  --grid-gap: 12px;
+  --form-max: 100%;
+  --search-max: 640px;   /* CR-01：首页 / 结果页搜索框桌面端宽度（01b §9.6） */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --z-header: 100;
+  --z-tabbar: 100;
+  --z-modal: 1000;
+  --z-toast: 1100;
+
+  /* ---------- 断点（仅供注释参考：媒体查询必须写 min-width） ----------
+     <480 小屏手机 | 480–767 大屏手机 | 768–1023 平板 | 1024–1279 桌面 | ≥1280 大桌面 */
+}
+
+/* 字体阶梯对应的字重（§8.2：仅使用 400 / 500 / 600 / 700） */
+:root {
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+}
+
+/* ==========================================================================
+ * CR-02 · 展示页增量令牌（docs/08 §7.1，共 9 个）
+ * 归属：F（数据层与共享组件）。原则：**只增不改**——上面既有令牌一字未动。
+ * 为什么需要它们：侧栏宽度、主图列宽、缩略图尺寸此前硬编码在页面与 responsive.css 里，
+ * 两个页面族（pages-catalog / pages-member）无法共享同一数值。
+ * §7.2 明确：**不新增**任何颜色 / 字号 / 行高 / 圆角 / 阴影 / 间距令牌（现有令牌已覆盖）。
+ * ========================================================================== */
+:root {
+  --sidebar-w: 220px;        /* 分类页左侧分类树 + 筛选面板容器宽度 */
+  --gallery-w: 460px;        /* 商品详情页主图列宽 */
+  --thumb-size: 72px;        /* 详情页缩略图 */
+  --thumb-size--sm: 64px;    /* 购物车行 / 订单行缩略图 */
+  --action-bar-h: 56px;      /* 详情页移动端吸底操作栏高度 */
+  --sheet-max-h: 78vh;       /* 移动端筛选抽屉最大高度 */
+  --z-drawer-scrim: 900;     /* 筛选抽屉遮罩：高于导航（100）、低于 Modal（1000） */
+  --z-drawer: 910;           /* 筛选抽屉本体 */
+  --z-action-bar: 120;       /* 详情页吸底操作栏：必须高于 --z-tabbar（100），覆盖未支持 :has() 的浏览器 */
+}

@@ -1,0 +1,491 @@
+/* ==========================================================================
+ * pages-admin.css —— CR-05 B 端「商品管理」页面族
+ * 覆盖：#/products-admin（pages/products-admin.js）
+ * 说明：
+ *   1) 新增样式一律写在本文件；**不改** pages.css / components.css / responsive.css，
+ *      也不改既有类名语义。
+ *   2) 断点只写 min-width；双端差异由媒体查询决定，JS 不做视口分支。
+ *   3) 复用 tokens.css 的设计令牌与 components.css 的 .btn / .tag / .field / .input /
+ *      .card / .section__head / .empty-state，保证与既有页面视觉一致。
+ * ========================================================================== */
+
+.products-admin-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--space-6));
+}
+
+.admin-lead {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+/* ---------------------------- ⓪ 待办（置顶） ---------------------------- */
+
+.admin-todo {
+  border-left: 3px solid var(--color-warning);
+}
+
+.admin-todo__count {
+  color: var(--color-warning);
+  font-size: var(--font-size-12);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-todo__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.admin-todo__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg);
+}
+
+.admin-todo__item--soldout {
+  background: var(--color-bg);
+  border-color: var(--color-border-strong);
+}
+
+.admin-todo__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-todo__title {
+  margin: 0;
+  font-size: var(--font-size-13);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.admin-todo__text {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------- ① 商品资料 ---------------------------- */
+
+.admin-pick {
+  max-width: 420px;
+}
+
+.admin-hint {
+  margin: 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+}
+
+.admin-params {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.admin-param-row {
+  display: grid;
+  /* 移动端：分组/标签并排一行，内容整行，勾选与删除第三行 —— 窄屏下不再把三个输入框挤成 2em 宽 */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.admin-param-row [data-field='param-value'] {
+  grid-column: 1 / -1;
+}
+
+.admin-param-row__flag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  grid-column: 1 / 3;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  white-space: nowrap;
+}
+
+.admin-param-row [data-action='remove-param'] {
+  grid-column: 3;
+  justify-self: end;
+}
+
+.admin-params__foot {
+  margin-top: var(--space-2);
+}
+
+.admin-standards {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* ---------------------------- ② 批次与证明 ---------------------------- */
+
+.admin-batches__summary {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.admin-batch__group {
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-weight: var(--weight-semibold);
+}
+
+.admin-batch {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.admin-batch--on-sale {
+  border-left-color: var(--color-success);
+}
+
+.admin-batch--pending-cert {
+  border-left-color: var(--color-warning);
+}
+
+.admin-batch--sold-out {
+  border-left-color: var(--color-ink-300);
+  background: var(--color-bg);
+}
+
+.admin-batch__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.admin-batch__emoji {
+  font-size: var(--font-size-20);
+  line-height: 1;
+}
+
+.admin-batch__ident {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-batch__title {
+  margin: 0;
+  font-size: var(--font-size-14);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.admin-batch__id {
+  margin: 2px 0 0;
+  color: var(--color-ink-300);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-batch__facts {
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-batch__lot {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.admin-batch__lot .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-cert {
+  margin-top: var(--space-2);
+  border-top: 1px dashed var(--color-border);
+  padding-top: var(--space-2);
+}
+
+.admin-cert summary {
+  cursor: pointer;
+  color: var(--color-brand-600);
+  font-size: var(--font-size-13);
+}
+
+.admin-cert__grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.admin-cert__foot {
+  margin-top: var(--space-2);
+}
+
+.admin-cert__summary {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+}
+
+.admin-cert__summary p {
+  margin: 0;
+}
+
+.admin-cert__file {
+  color: var(--color-ink-500);
+  overflow-wrap: anywhere;
+}
+
+.admin-cert__expired {
+  color: var(--color-danger);
+  font-weight: var(--weight-semibold);
+}
+
+.admin-cert__empty {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--font-size-12);
+}
+
+.admin-batch__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* ---------------- 检测机构：可搜索下拉（components/institution-picker.js） ---------------- */
+
+.inst-picker {
+  position: relative;
+}
+
+.inst-picker__box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.inst-picker__input {
+  padding-right: var(--space-10);
+}
+
+/* 已选 / 其他 态：输入框加一层左侧品牌色，提示这是「选中的值」而非自由文本 */
+.inst-picker[data-mode='selected'] .inst-picker__input,
+.inst-picker[data-mode='custom'] .inst-picker__input {
+  border-left: 3px solid var(--color-brand-500);
+  font-weight: var(--weight-medium);
+}
+
+.inst-picker__clear {
+  position: absolute;
+  right: var(--space-1);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-16);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.inst-picker__clear:hover {
+  background: var(--color-bg);
+  color: var(--color-ink-700);
+}
+
+.inst-picker__panel {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: var(--space-1) 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-3);
+}
+
+.inst-picker__panel[hidden] {
+  display: none;
+}
+
+.inst-picker__group {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  color: var(--color-ink-300);
+  font-size: var(--font-size-12);
+  font-weight: var(--weight-semibold);
+}
+
+.inst-picker__opt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.inst-picker__opt:hover,
+.inst-picker__opt.is-active {
+  background: var(--color-brand-50);
+  color: var(--color-brand-700);
+}
+
+.inst-picker__opt-name {
+  overflow-wrap: anywhere;
+}
+
+.inst-picker__opt-short {
+  color: var(--color-ink-300);
+  font-size: var(--font-size-12);
+}
+
+.inst-picker__opt--custom {
+  border-top: 1px dashed var(--color-border);
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  font-weight: var(--weight-semibold);
+}
+
+.inst-picker__more,
+.inst-picker__empty {
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+}
+
+.inst-picker__custom {
+  margin-top: var(--space-2);
+}
+
+.inst-picker__custom[hidden] {
+  display: none;
+}
+
+.inst-picker__hint {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+}
+
+/* ---------------------------- 桌面端 ---------------------------- */
+
+@media (min-width: 768px) {
+  .products-admin-page {
+    padding-bottom: var(--space-8);
+  }
+
+  .products-admin-page .section__head {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+
+  .admin-standards,
+  .admin-cert__grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* 桌面端：一条参数行 = 分组 / 标签 / 内容 / 勾选 / 删除 */
+  .admin-param-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto auto;
+  }
+
+  .admin-param-row [data-field='param-value'] {
+    grid-column: auto;
+  }
+
+  .admin-param-row__flag {
+    grid-column: auto;
+  }
+
+  .admin-param-row [data-action='remove-param'] {
+    grid-column: auto;
+  }
+
+  .admin-todo__list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+}
+
+/* ==========================================================================
+ * P4：生产参数（B 端）与生产建议量（生产端）
+ * 只追加，不改既有类名。
+ * ========================================================================== */
+
+.admin-production {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border);
+}
+
+.admin-production__grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+@media (min-width: 768px) {
+  .admin-production__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

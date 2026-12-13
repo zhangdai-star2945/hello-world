@@ -1,0 +1,469 @@
+/* D1 · 需求悬赏单（广场 / 发布 / 详情 / 我的） */
+.demand-page__hint {
+  margin: 0 0 var(--space-3);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+}
+
+.demand-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.demand-card {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-accent-500);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.demand-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.demand-card__title {
+  margin: 0;
+  font-size: var(--font-size-15);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.demand-card__meta {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+}
+
+.demand-card__nums {
+  margin: var(--space-2) 0 0;
+  color: var(--color-brand-600);
+  font-size: var(--font-size-14);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.demand-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.demand-form__row {
+  display: grid;
+  grid-template-columns: 1fr 96px;
+  gap: var(--space-2);
+}
+
+.demand-form__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.demand-timeline {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+}
+
+.demand-timeline__item {
+  margin-bottom: 4px;
+}
+
+.demand-timeline__time {
+  margin-right: var(--space-2);
+  color: var(--color-ink-400);
+  font-variant-numeric: tabular-nums;
+}
+
+.profile-demands__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.demand-card__win {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-50);
+  color: var(--color-accent-600);
+  font-size: var(--font-size-13);
+  font-weight: var(--weight-semibold);
+  line-height: 1.5;
+}
+
+.demand-card__nudge {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+}
+
+/* ---- D2：认领 / 提案 ---- */
+.demand-claims {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.demand-claim {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-accent-500);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.demand-claim--mine {
+  border-left-color: var(--color-brand-500);
+}
+
+.demand-claim__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.demand-claim__supplier {
+  font-size: var(--font-size-14);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.demand-claim__quota {
+  margin-left: auto;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.demand-claim__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.demand-claim__hint {
+  margin: 0;
+  color: var(--color-warning);
+  font-size: var(--font-size-12);
+}
+
+.demand-proposal-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.demand-proposal {
+  padding: var(--space-2);
+  border: 1px solid var(--color-ink-100);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+}
+
+.demand-proposal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.demand-proposal__price {
+  color: var(--color-brand-600);
+  font-size: var(--font-size-14);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.demand-proposal__meta,
+.demand-proposal__note,
+.demand-proposal__reason {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.5;
+}
+
+.demand-proposal__reason {
+  color: var(--color-danger);
+}
+
+.demand-proposal__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.demand-proposal__reason-input {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.demand-proposal-form,
+.demand-edit-form {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-ink-200);
+}
+
+/* ---- 0 投标空态 ---- */
+.demand-empty-bids {
+  padding: var(--space-4);
+  border: 1px dashed var(--color-ink-200);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  text-align: left;
+}
+
+.demand-empty-bids__title {
+  margin: 0;
+  color: var(--color-ink-900);
+  font-size: var(--font-size-15);
+  font-weight: var(--weight-semibold);
+}
+
+.demand-empty-bids__label {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  font-weight: var(--weight-semibold);
+}
+
+.demand-empty-bids__list {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.7;
+}
+
+.demand-observer {
+  padding: var(--space-2) 0;
+}
+
+/* ---- D3：商品与合规审核 ---- */
+.demand-product-form,
+.demand-product-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.demand-product-panel {
+  gap: var(--space-3);
+}
+
+.demand-product-form .field + .field,
+.demand-product-panel .field + .field {
+  margin-top: 0;
+}
+
+/* 商品表单是成对字段（生产日期 / 签发日期、有效期 / 证明编号…），两列必须等宽；
+ * 复用 .demand-form__row 的 1fr/96px 会把日期与标准号挤成截断（实测 2026/ 只剩半截）。 */
+.demand-product-form .demand-form__row {
+  grid-template-columns: 1fr 1fr;
+}
+
+.demand-edit-form .demand-form__row {
+  grid-template-columns: 1fr 140px;
+}
+
+.demand-product-form .input[type="date"] {
+  min-width: 0;
+}
+
+.demand-review__subtitle {
+  margin: 0 0 var(--space-1);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  font-weight: var(--weight-semibold);
+}
+
+.demand-review__items {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.demand-review__item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg);
+  font-size: var(--font-size-12);
+}
+
+.demand-review__item[data-ok="0"] {
+  background: var(--color-danger-bg);
+}
+
+.demand-review__mark {
+  color: var(--color-success);
+  font-weight: var(--weight-semibold);
+}
+
+.demand-review__item[data-ok="0"] .demand-review__mark {
+  color: var(--color-danger);
+}
+
+.demand-review__label {
+  min-width: 88px;
+  color: var(--color-ink-700);
+  font-weight: var(--weight-semibold);
+}
+
+.demand-review__detail {
+  color: var(--color-ink-500);
+  overflow-wrap: anywhere;
+}
+
+.demand-review__history {
+  margin-top: var(--space-2);
+}
+
+.demand-review__manual {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.demand-review__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-13);
+  color: var(--color-ink-700);
+}
+
+/* 合规审核台（挂在 #/products-admin 页） */
+.demand-compliance__note {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2);
+  border-left: 3px solid var(--color-info);
+  border-radius: var(--radius-sm);
+  background: var(--color-brand-50);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+}
+
+.demand-compliance__count {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.demand-compliance__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.demand-review {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.demand-review__title {
+  margin: 0;
+  font-size: var(--font-size-15);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+/* ---- 收货地址簿 ---- */
+.address-page__hint,
+.template-page__hint {
+  margin: 0 0 var(--space-3);
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  line-height: 1.6;
+}
+
+.address-list,
+.template-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.address-row,
+.template-row {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.address-row__head,
+.template-row__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.address-row__name,
+.template-row__name {
+  font-size: var(--font-size-14);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.address-row__phone,
+.template-row__meta {
+  color: var(--color-ink-500);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.address-row__detail {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.address-row__actions,
+.template-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.address-form .field + .field {
+  margin-top: var(--space-2);
+}
