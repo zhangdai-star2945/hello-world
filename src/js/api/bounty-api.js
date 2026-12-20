@@ -32,6 +32,7 @@ import { bountyClaimApi } from './bounty-claim-api.js';
 import { acceptedView, claimDetail, requesterClaims } from './bounty-views.js';
 import { categoryNameOf, currentUser, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
 import { local } from './storage.js';
+import { attachDemand, checkBuyerRisk, recordBuyerPublish } from './governance-api.js';
 
 export * from './bounty-claim-api.js';
 
@@ -216,6 +217,9 @@ export async function publishBounty(payload = {}) {
   const categoryIds = (Array.isArray(categories) ? categories : []).map((item) => item.id);
   const error = validateDraft(payload, { now, categoryIds });
   if (error) return fail('DEMAND_INVALID', error.message, { field: error.field });
+  // 治理层（sidecar）：非必需品类发布前做用户限购/异常复核预检；必需品不设限；超限拒绝发布
+  const risk = checkBuyerRisk(user.id, { categoryId: payload.categoryId, targetPriceCents: Number(payload.targetPriceCents), targetQty: Number(payload.targetQty), atMs: now });
+  if (!risk.ok) return fail(risk.code, risk.message);
 
   const list = readDemands();
   const demand = {
@@ -244,6 +248,14 @@ export async function publishBounty(payload = {}) {
     timeline: [{ at: now, by: user.id, action: 'created', note: '发布需求悬赏单' }],
   };
   writeDemands([demand].concat(list));
+  // 治理层（sidecar）：只记长期协议/治理元数据，不往旧需求对象加字段、不改返回结构
+  attachDemand(demand.id, {
+    longTerm: payload.longTerm === true,
+    termDays: payload.longTerm === true ? (Number(payload.termDays) || 30) : 0,
+    categoryId: demand.categoryId, targetUnit: demand.targetUnit, targetQty: demand.targetQty,
+    targetPriceCents: demand.targetPriceCents, requesterId: user.id, atMs: now,
+  });
+  if (!risk.exempt) recordBuyerPublish(user.id, { demandId: demand.id, amountCents: risk.amountCents, categoryId: demand.categoryId, atMs: now });
   return ok({ demand: viewOf(demand, now) });
 }
 

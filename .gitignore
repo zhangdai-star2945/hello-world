@@ -1,5 +1,11 @@
-﻿.build/
+.build/
 .qa-*/
 dist/
 node_modules/
 *.log
+*.exe
+*.pem
+*.key
+.env
+.dsh/
+备份/

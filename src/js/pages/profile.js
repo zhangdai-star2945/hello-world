@@ -214,6 +214,9 @@ export function render(params = {}, ctx = {}) {
           { class: 'profile-demands__actions' },
           h('a', { class: 'btn btn--sm btn--primary', href: '#/demand-new' }, '发布需求'),
           h('a', { class: 'btn btn--sm btn--secondary', href: '#/my-demands' }, '我的需求'),
+          h('a', { class: 'btn btn--sm btn--secondary', href: '#/governance', 'data-role': 'entry-governance' }, '治理中心'),
+          h('a', { class: 'btn btn--sm btn--secondary', href: '#/plan-import', 'data-role': 'entry-plan-import' }, 'AI 生成计划'),
+          h('a', { class: 'btn btn--sm btn--secondary', href: '#/plan-listing', 'data-role': 'entry-plan-listing' }, '计划上架'),
         ),
       ),
       // C 端「发布闲置」入口（个人卖家把闲置挂到商城；在售 ≤5 件）

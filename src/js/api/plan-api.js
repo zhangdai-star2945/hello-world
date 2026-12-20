@@ -213,7 +213,19 @@ function buildOverview(userId, clock, plans, pending, logs) {
     // 用「无历史」的副本推演本月的周期点
     const probe = { ...plan, lastRunAt: null };
     // 关键：不得把计划点回推到任务创建之前（会凭空出现「未执行」的幽灵计划点）
-    const floorTs = Math.max(monthStart, plan.createdAt || monthStart);
+    // F15（task-74）：AI 导入计划的首日/持续次数/结束日也约束日历投影，避免首日前或 done 预演出现幽灵计划点
+    const firstTs = plan.firstDate ? scheduleDateToTs(plan.firstDate, (plan.schedule && Number.isFinite(Number(plan.schedule.hour))) ? Number(plan.schedule.hour) : 9) : NaN;
+    const floorBase = Math.max(monthStart, plan.createdAt || monthStart);
+    const floorTs = Number.isFinite(firstTs) ? Math.max(floorBase, firstTs) : floorBase;
+    const endTsBoundary = plan.endDate ? scheduleDateToTs(plan.endDate, 23) + 3599999 : null;
+    const repeatCap = Number(plan.repeatCount) >= 1 ? Math.round(Number(plan.repeatCount)) : null;
+    let recurrenceRemaining = repeatCap !== null ? Math.max(0, repeatCap - Math.max(0, Math.trunc(Number(plan.cycleCount) || 0))) : null;
+    const isBoundedAiPlan = Boolean(plan.firstDate) || repeatCap !== null || endTsBoundary !== null;
+    const withinProjection = (ts) => {
+      if (recurrenceRemaining !== null && recurrenceRemaining <= 0) return false;
+      if (endTsBoundary !== null && ts > endTsBoundary) return false;
+      return true;
+    };
     let guard = 0;
 
     const put = (ts) => {
@@ -238,19 +250,23 @@ function buildOverview(userId, clock, plans, pending, logs) {
       const every = Math.max(1, Math.round(Number(plan.schedule.everyDays) || 7)) * DAY_MS;
       let cursor = Number.isFinite(plan.nextRunAt) ? plan.nextRunAt : floorTs;
       let back = 0;
-      while (cursor - every >= floorTs && back < 60) {
+      while (!isBoundedAiPlan && cursor - every >= floorTs && back < 60) {
         cursor -= every;
         back += 1;
       }
       while (Number.isFinite(cursor) && cursor <= monthEnd && guard < 40) {
-        if (cursor >= floorTs) put(cursor);
+        if (!withinProjection(cursor)) break;
+        if (cursor >= floorTs) { put(cursor); if (recurrenceRemaining !== null) recurrenceRemaining -= 1; }
         cursor += every;
         guard += 1;
       }
     } else {
-      let cursor = computeNextRun(probe, floorTs - 1);
+      let cursor = (isBoundedAiPlan && Number.isFinite(plan.nextRunAt))
+        ? plan.nextRunAt
+        : (Number.isFinite(firstTs) && Number.isFinite(plan.nextRunAt) && plan.nextRunAt === firstTs ? firstTs : computeNextRun(probe, floorTs - 1));
       while (Number.isFinite(cursor) && cursor <= monthEnd && guard < 40) {
-        if (cursor >= floorTs) put(cursor);
+        if (!withinProjection(cursor)) break;
+        if (cursor >= floorTs) { put(cursor); if (recurrenceRemaining !== null) recurrenceRemaining -= 1; }
         cursor = computeNextRun(probe, cursor);
         guard += 1;
       }
@@ -399,7 +415,11 @@ export async function savePlan(draft = {}) {
   // 先按原始输入校验（非法输入必须被拒绝，而不是被归一化悄悄「修好」），再归一化后写库
   const error = validatePlan(merged);
   if (error) return fail('INVALID_PLAN', error.message);
+  // F15（task-74）：AI 导入的首次采购日 / 持续次数 / 结束日 —— 仅网页层校验与落库（不改 core）
+  const metaError = validateScheduleMeta(merged, clockNow(clock), { checkFuture: !existing || Object.prototype.hasOwnProperty.call(draft, 'firstDate') });
+  if (metaError) return fail('INVALID_PLAN', metaError.message);
   const normalized = normalizePlan(merged);
+  normalizeScheduleMeta(normalized, merged);
 
   if (existing) {
     const nextRun = shouldRebase(existing, normalized) ? firstRunAt(normalized, clock) : existing.nextRunAt;
@@ -436,13 +456,93 @@ function shouldRebase(before, after) {
   const b = after.schedule || {};
   return (
     a.kind !== b.kind || a.weekday !== b.weekday || a.monthDay !== b.monthDay ||
-    a.everyDays !== b.everyDays || a.offsetDays !== b.offsetDays || a.hour !== b.hour
+    a.everyDays !== b.everyDays || a.offsetDays !== b.offsetDays || a.hour !== b.hour ||
+    (before.firstDate || null) !== (after.firstDate || null) ||
+    (before.repeatCount ?? null) !== (after.repeatCount ?? null) ||
+    (before.endDate || null) !== (after.endDate || null) ||
+    (before.durationMode || '') !== (after.durationMode || '')
   );
 }
 
-/** 首次执行时刻：间隔型与一次性任务立即到期（演示友好、语义即「立即开始按周期检查」），其余按周期规则推算 */
+/* ---------------- F15（task-74）：AI 导入定期购的首次日 / 持续次数 / 结束日（仅 web 层，不改 core/小程序） ---------------- */
+const pad2 = (n) => String(n).padStart(2, '0');
+/** 'YYYY-MM-DD' → 本地时区当日 hour:00:00 毫秒；非法返回 NaN */
+function scheduleDateToTs(dateStr, hour = 9) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+  if (!m) return NaN;
+  const y = Number(m[1]); const mo = Number(m[2]); const d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d, hour, 0, 0, 0);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? dt.getTime() : NaN;
+}
+function scheduleDateKey(ts) { const d = new Date(ts); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+/** 校验草稿附加字段（savePlan 落库前）；返回 null 或 { field, message } */
+function validateScheduleMeta(plan, nowTs, options = {}) {
+  const budget = plan && plan.budgetCents;
+  if (budget !== null && budget !== undefined && budget !== '') {
+    if (!Number.isInteger(budget) || budget <= 0 || budget > PLAN_LIMITS.BUDGET_MAX_CENTS) {
+      return { field: 'budgetCents', message: '预算需大于 0 且不超过 ' + (PLAN_LIMITS.BUDGET_MAX_CENTS / 100) + ' 元' };
+    }
+  }
+  const firstDate = plan && plan.firstDate;
+  if (firstDate) {
+    if (!Number.isFinite(scheduleDateToTs(firstDate, 9))) return { field: 'firstDate', message: '首次采购日格式应为 YYYY-MM-DD' };
+    if (options.checkFuture !== false && String(firstDate) < scheduleDateKey(nowTs)) return { field: 'firstDate', message: '首次采购日不能早于今天（计划时钟 ' + scheduleDateKey(nowTs) + '）' };
+  }
+  const rc = plan && plan.repeatCount;
+  if (rc !== null && rc !== undefined && rc !== '') {
+    const n = Number(rc);
+    if (!Number.isInteger(n) || n < 1 || n > 365) return { field: 'repeatCount', message: '持续次数需为 1–365 的整数' };
+  }
+  const endDate = plan && plan.endDate;
+  if (endDate) {
+    if (!Number.isFinite(scheduleDateToTs(endDate, 23))) return { field: 'endDate', message: '结束日格式应为 YYYY-MM-DD' };
+    if (firstDate && String(endDate) < String(firstDate)) return { field: 'endDate', message: '结束日不能早于首次采购日' };
+  }
+  const mode = plan && plan.durationMode;
+  if (mode !== undefined && mode !== null && mode !== '' && ['forever', 'count', 'endDate'].indexOf(mode) < 0) return { field: 'durationMode', message: '持续方式仅支持长期 / 持续次数 / 结束日' };
+  if (mode === 'count' && !(Number(rc) >= 1 && Number(rc) <= 365 && Number.isInteger(Number(rc)))) return { field: 'repeatCount', message: '请填写持续次数（1–365 的整数）' };
+  if (mode === 'endDate' && !endDate) return { field: 'endDate', message: '请选择结束日（YYYY-MM-DD）' };
+  return null;
+}
+/** 规整落库的附加字段（仅在 draft/merged 含这类字段时写入，旧计划/旧调用不受影响） */
+function normalizeScheduleMeta(normalized, merged) {
+  const keys = ['firstDate', 'repeatCount', 'endDate', 'durationMode'];
+  if (!keys.some((k) => Object.prototype.hasOwnProperty.call(merged, k))) return;
+  const rc = merged.repeatCount;
+  normalized.firstDate = merged.firstDate ? String(merged.firstDate) : null;
+  normalized.repeatCount = rc !== null && rc !== undefined && rc !== '' ? Math.trunc(Number(rc)) : null;
+  normalized.endDate = merged.endDate ? String(merged.endDate) : null;
+  normalized.durationMode = merged.durationMode === 'count' || merged.durationMode === 'endDate'
+    ? merged.durationMode
+    : (normalized.repeatCount ? 'count' : (normalized.endDate ? 'endDate' : 'forever'));
+  if (merged.budgetCents !== undefined) normalized.budgetCents = merged.budgetCents === null || merged.budgetCents === '' ? null : Math.trunc(Number(merged.budgetCents));
+}
+/**
+ * 执行收尾（对齐小程序 utils/plan-import-fields.js#applyRecurrenceLimits）：
+ * 结束日 → 当日 23:59:59.999 之后不再生成；持续次数 → 累计周期数达到 repeatCount 后裁剪多余决策并终止；两者同时存在取更早者。
+ * 只裁剪本次 decisions / nextRunAt，不改 core 的 computeNextRun / planCycle。
+ */
+function applyRecurrenceLimits(plan, cycle = {}) {
+  const repeatCount = Number(plan && plan.repeatCount) >= 1 ? Math.round(Number(plan.repeatCount)) : null;
+  const endTs = plan && plan.endDate ? scheduleDateToTs(plan.endDate, 23) : NaN;
+  const endBoundary = Number.isFinite(endTs) ? endTs + 3599999 : null;
+  let cycleCount = Math.max(0, Math.trunc(Number(plan && plan.cycleCount) || 0));
+  let decisions = Array.isArray(cycle.decisions) ? cycle.decisions : [];
+  if (endBoundary !== null) decisions = decisions.filter((d) => Number(d.nextRunAt === undefined ? d.at : d.nextRunAt) <= endBoundary);
+  if (repeatCount !== null) decisions = decisions.slice(0, Math.max(0, repeatCount - cycleCount));
+  cycleCount += decisions.length;
+  let nextRunAt = Number.isFinite(cycle.nextRunAt) ? cycle.nextRunAt : null;
+  if (endBoundary !== null && nextRunAt !== null && nextRunAt > endBoundary) nextRunAt = null;
+  if (repeatCount !== null && cycleCount >= repeatCount) nextRunAt = null;
+  const bounded = repeatCount !== null || endBoundary !== null;
+  const done = nextRunAt === null && (repeatCount !== null || endBoundary !== null || Boolean(plan && plan.schedule && plan.schedule.kind === 'once'));
+  return { decisions, nextRunAt, cycleCount, done, bounded, repeatCount, endBoundary };
+}
+/** 首次执行时刻：带首次采购日的计划（AI 导入）不早于该日 09:00 首次触发；间隔型随后从首日 09:00 起每 N 天；其余无首次日时保持既有规则 */
 function firstRunAt(plan, clock) {
   const nowTs = clockNow(clock);
+  const firstTs = plan && plan.firstDate ? scheduleDateToTs(plan.firstDate, (plan.schedule && Number.isFinite(Number(plan.schedule.hour))) ? Number(plan.schedule.hour) : 9) : NaN;
+  if (Number.isFinite(firstTs)) return firstTs > nowTs ? firstTs : nowTs;
   if (plan.schedule.kind === 'interval') return nowTs;
   if (plan.schedule.kind === 'once') {
     const offset = Math.max(0, Math.round(Number(plan.schedule.offsetDays) || 0));
@@ -566,13 +666,14 @@ async function runCheckFor(userId, options = {}) {
       marketAt,
       maxCycles: PLAN_LIMITS.CATCH_UP_MAX,
     });
-    if (!cycle.decisions.length) continue;
-
+    // F15（task-74）：先按持续次数 / 结束日裁剪本轮决策；即使本轮全部被裁掉，只要到达边界也要把计划收尾为 done
+    const bounded = applyRecurrenceLimits(plan, cycle);
+    const decisions = bounded.decisions;
+    if (!decisions.length && !bounded.done) continue;
     let spent = 0;
     let runCount = plan.runCount || 0;
     let lastUnitPrice = plan.lastUnitPriceCents;
     let lastPurchasedAt = plan.lastPurchasedAt;
-    const decisions = cycle.decisions;
 
     for (let index = 0; index < decisions.length; index += 1) {
       const decision = decisions[index];
@@ -686,12 +787,16 @@ async function runCheckFor(userId, options = {}) {
       });
     }
 
+    const keptRunDecisions = decisions.filter((item) => item.action !== 'skip');
+    const boundedLastRunAt = keptRunDecisions.length ? keptRunDecisions[keptRunDecisions.length - 1].nextRunAt : (plan.lastRunAt || null);
     const onceFinished = plan.schedule.kind === 'once' && (!Number.isFinite(cycle.nextRunAt) || cycle.cycles > 0);
+    const doneBySchedule = bounded.done || onceFinished;
     const updated = {
       ...plan,
-      status: onceFinished ? PLAN_STATUS.done : plan.status,
-      nextRunAt: Number.isFinite(cycle.nextRunAt) ? cycle.nextRunAt : null,
-      lastRunAt: cycle.lastRunAt || plan.lastRunAt,
+      status: doneBySchedule ? PLAN_STATUS.done : plan.status,
+      nextRunAt: bounded.nextRunAt,
+      cycleCount: bounded.cycleCount,
+      lastRunAt: boundedLastRunAt,
       lastPurchasedAt: lastPurchasedAt || plan.lastPurchasedAt || null,
       lastUnitPriceCents: lastUnitPrice !== null && lastUnitPrice !== undefined ? lastUnitPrice : plan.lastUnitPriceCents || null,
       runCount,
@@ -703,6 +808,17 @@ async function runCheckFor(userId, options = {}) {
       logEntries.push({
         clockDay: clock.day, at: nowTs, planId: plan.id, planName: plan.name,
         outcome: 'once-done', message: '一次性任务已执行完毕，任务自动完成', totalCents: null,
+      });
+    } else if (doneBySchedule && plan.status !== PLAN_STATUS.done) {
+      const endText = bounded.endBoundary !== null ? scheduleDateKey(bounded.endBoundary) : '';
+      const reasonText = bounded.repeatCount !== null
+        ? '已达到持续次数（共 ' + bounded.repeatCount + ' 次）'
+        : (endText ? '已到结束日（' + endText + ' 23:59）' : '计划已到边界');
+      logEntries.push({
+        clockDay: clock.day, at: nowTs, planId: plan.id, planName: plan.name,
+        outcome: 'recurrence-done',
+        message: reasonText + '：任务自动完成（done），不再生成下一笔' + (bounded.endBoundary !== null ? '；结束日 23:59 后不再触发' : ''),
+        totalCents: null,
       });
     }
   }

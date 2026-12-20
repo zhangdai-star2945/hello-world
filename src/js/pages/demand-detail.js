@@ -21,6 +21,7 @@ import proposals from '../components/demand-proposals.js';
 import productPanel from '../components/demand-product-panel.js';
 import { formatCents } from '../core/money.js';
 import { formatDate } from './demands.js';
+import { classifyCategory, getDemandMeta, getReferencePrice } from '../api/governance-api.js';
 import {
   CLAIM_STATUS_LABEL,
   DEMAND_LIMITS,
@@ -132,6 +133,7 @@ export function mount(el, params = {}) {
     body.appendChild(h('p', { class: 'demand-card__meta' },
       '分类：' + (item.categoryName || item.categoryId) + ' · 有效期至 ' + formatDate(item.expiresAt)
       + (item.requesterName ? ' · 发起方 ' + item.requesterName : '')));
+    body.appendChild(governanceHint(item));
     body.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'demand-claim-summary' },
       item.claimCount ? '已有 ' + item.claimCount + ' 家企业认领 / 投标' : '还没有企业认领'));
 
@@ -156,6 +158,42 @@ export function mount(el, params = {}) {
     }
     if (actions.children.length) body.appendChild(actions);
   };
+
+  /** 治理提示（参考价/费率/长期协议/价格标记；全部本地演示口径；参考价为 categoryId+unit 粗粒度） */
+  function governanceHint(item) {
+    const cls = classifyCategory(item.categoryId);
+    const meta = getDemandMeta(item.id);
+    const ref = getReferencePrice({ categoryId: item.categoryId, unit: item.targetUnit });
+    const lines = [];
+    lines.push(cls.essential
+      ? '治理：必需品 · 0 服务费（供应商提案须公开成本单价：成本≤报价，毛利率≤15%；不设用户限购）'
+      : '治理：非必需 · 服务费按单笔成交额阶梯（<¥2,000 0bp；¥2,000–1万 30bp；1万–5万 50bp；≥5万 20bp；单笔封顶¥500、企业年度封顶¥2万，演示）');
+    if (meta && meta.longTerm) lines.push('长期协议：已勾选（30 天锁量锁价；非必需费率 20bp，必需品 0；演示协议，不构成真实合同）');
+    if (ref) {
+      lines.push('参考价：' + formatCents(ref.priceCents) + ' / ' + item.targetUnit + '（近 ' + ref.windowDays + ' 天同品类同单位最低成交价，样本 ' + ref.sampleCount + ' 笔；按 categoryId+unit 粗粒度，暂未细分 SKU）');
+      if (item.targetPriceCents * 10000 > ref.priceCents * 10500) lines.push('⚠ 期望价高于参考价 5% 以上（highPrice 提示，不拒绝）');
+      if (item.targetPriceCents * 10000 < ref.priceCents * 8000) lines.push('⚠ 期望价低于参考价 20% 以上（abnormalLow：相关提案将进入异常复核队列）');
+    } else {
+      lines.push('参考价：暂无近 30 天同品类同单位成交历史（冷启动，不做价格标记）');
+    }
+    return h('div', { class: 'demand-governance-hint', 'data-role': 'demand-governance-hint' }, ...lines.map((text) => h('p', { class: 'demand-card__meta gov-hint__line' }, text)));
+  }
+
+  /** 提案表单追加「成本单价」可选输入（必需品必填；非必需可留空，旧流程不受影响） */
+  function decorateProposalForm(item) {
+    const form = qs('[data-role="proposal-form"]', bidsBody);
+    if (!form) return;
+    const cls = classifyCategory(item.categoryId);
+    const actions = qs('.demand-form__actions', form);
+    const field = h('label', { class: 'field', 'data-role': 'governance-cost-field' },
+      h('span', { class: 'field__label' }, '成本单价（元 / ' + item.targetUnit + '）' + (cls.essential ? ' · 必需品必填（公开成本）' : ' · 选填（演示）')),
+      h('input', { class: 'input', type: 'number', min: '0', step: '0.01', 'data-field': 'proposal-cost', placeholder: cls.essential ? '生活必需品需公开成本单价，例如 3.00' : '非必需可留空' }),
+      h('span', { class: 'demand-page__hint gov-cost-hint' }, cls.essential
+        ? '治理规则：生活必需品需公开成本单价（必填）；报价不得低于成本，毛利率不得超过 15%（示例档，可配置）。'
+        : '非必需品类不强制公开成本、不受毛利上限约束；成本仅作演示记录。'));
+    if (actions && actions.parentNode) actions.parentNode.insertBefore(field, actions);
+    else form.appendChild(field);
+  }
 
   const paintBids = () => {
     const item = state.demand;
@@ -185,6 +223,7 @@ export function mount(el, params = {}) {
         claim: item.myClaim,
         canPropose: item.canPropose,
       }));
+      decorateProposalForm(item);
       return;
     }
     bidsBody.appendChild(proposals.renderObserver({ subject: item.subject, claimCount: item.claimCount }));
@@ -327,11 +366,13 @@ export function mount(el, params = {}) {
     }
     const submitProposal = target.closest('[data-action="submit-proposal"]');
     if (submitProposal) {
+      const costRaw = valueOf(el, 'proposal-cost');
       const result = await bountyApi.submitProposal(id, {
         priceCents: yuanToCents(valueOf(el, 'proposal-price')),
         qty: Number(valueOf(el, 'proposal-qty')),
         deliveryDays: Number(valueOf(el, 'proposal-days')),
         note: valueOf(el, 'proposal-note'),
+        costCents: costRaw === '' || costRaw === null || costRaw === undefined ? undefined : yuanToCents(costRaw),
       });
       if (disposed) return;
       if (!result.ok) return toast.error(result.error.message);

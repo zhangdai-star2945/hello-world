@@ -28,6 +28,7 @@ import {
 } from '../core/demand-bounty.js';
 import { currentUser, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
 import { claimDetail, proposalView, quotaOf, requesterClaims, acceptedView } from './bounty-views.js';
+import { checkEnterpriseEligibility, evaluateProposalMeta, recordDeal, recordProposalMeta } from './governance-api.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -97,6 +98,9 @@ export async function claimBounty(id) {
   const now = nowTs();
   const gate = canAct(who, DEMAND_ACTIONS.claim, gateView(target, now), user && user.id);
   if (!gate.ok) return fail(gate.code, gate.message);
+  // 治理层（sidecar）：黑名单禁止；非必需且目标额≥¥10,000 需演示保证金/信用承保
+  const eligible = checkEnterpriseEligibility(user.id, id);
+  if (!eligible.ok) return fail(eligible.code, eligible.message);
 
   const from = effectiveStatus(target, now);
   let status = target.status;
@@ -147,9 +151,22 @@ export async function submitProposal(demandId, payload = {}) {
   const now = nowTs();
   const gate = canAct(who, DEMAND_ACTIONS.propose, gateView(target, now), user && user.id);
   if (!gate.ok) return fail(gate.code, gate.message);
+  const eligible = checkEnterpriseEligibility(user.id, demandId);
+  if (!eligible.ok) return fail(eligible.code, eligible.message);
 
   const invalid = validateProposal(payload);
   if (invalid) return fail('DEMAND_PROPOSAL_INVALID', invalid.message, { field: invalid.field });
+  // 治理层（sidecar）：必需品成本/毛利护栏 + 近 30 天参考价标记（highPrice / abnormalLow 复核）
+  const gov = evaluateProposalMeta({
+    demand: target, merchantId: user.id,
+    priceCents: Math.trunc(Number(payload.priceCents)),
+    costCents: payload.costCents === undefined || payload.costCents === null || payload.costCents === '' ? undefined : Number(payload.costCents),
+    atMs: now,
+  });
+  if (!gov.ok) {
+    const first = gov.errors[0];
+    return fail(first.code, first.message, { field: first.field || 'priceCents' });
+  }
 
   const claims = claimsOf(target).map((claim) => ({ ...claim, proposals: (claim.proposals || []).slice() }));
   const claimIndex = claims.findIndex((claim) => claim.supplierId === String(user.id));
@@ -187,6 +204,10 @@ export async function submitProposal(demandId, payload = {}) {
   const copy = list.slice();
   copy[index] = next;
   writeDemands(copy);
+  recordProposalMeta(target.id, proposal.id, {
+    merchantId: user.id, priceCents: proposal.priceCents, costCents: gov.costCents, marginBp: gov.marginBp,
+    costUndisclosed: gov.costUndisclosed, flags: gov.flags, referencePriceCents: gov.reference ? gov.reference.priceCents : null, atMs: now,
+  });
   return ok({
     demand: viewOf(next, now),
     claim: claimDetail(claim),
@@ -260,6 +281,8 @@ export async function acceptProposal(demandId, proposalId) {
   const copy = list.slice();
   copy[index] = next;
   writeDemands(copy);
+  // 治理层（sidecar）：成交落账（服务费台账/价格历史/长期协议/用户与企业统计/复核）；不改旧返回结构
+  recordDeal({ demand: next, demandId: target.id, proposal, proposalId: proposal.id, claim, merchantId: claim.supplierId || proposal.by, buyerId: user.id, atMs: now });
   return ok({
     demand: viewOf(next, now),
     accepted: acceptedView(next),

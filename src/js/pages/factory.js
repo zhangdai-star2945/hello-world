@@ -9,6 +9,7 @@
  *
  * 契约：render(params, ctx) 纯函数 → HTMLElement；mount(el, params, ctx) → cleanup
  * 事件一律在页面根委托一次（closest('[data-action]')），与既有页面保持一致。
+ * 排产快照导出：由 api/production-api.js#exportSnapshot() 守卫（requireFactory）并脱敏，本页只负责下载与提示。
  */
 
 import { h, qs, clear, on, cls } from '../core/dom.js';
@@ -58,7 +59,8 @@ const STAT_ITEMS = [
   { key: 'restocked', label: '累计入库', from: (s) => s.restockedQty + ' 件' },
 ];
 
-let state = { filter: 'all' };
+/** exporting：导出请求进行中（防连点；try/finally 复位，页面不直接读写存储/不自行脱敏） */
+let state = { filter: 'all', exporting: false };
 
 export function render() {
   return h(
@@ -84,6 +86,7 @@ export function render() {
           h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': item.action }, item.text),
         ),
         h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'reset-clock' }, '重置全部时钟'),
+        h('button', { type: 'button', class: 'btn btn--sm btn--ghost', 'data-action': 'export-snapshot' }, '导出排产快照'),
       ),
       h('p', { class: 'factory-clock__hint' }, '这里显示/推进/重置的是**所有账号**的时钟：主显示取「有定期购任务的账号」的天数范围，逐账号明细可悬停查看；每推进一次会对每个有任务的账号各跑一次检查，下单后订单立即流入阶段 3 并整合成阶段 2 的待确认任务。（买家端「定期购」页仍只操作自己账号的时钟。）'),
     ),
@@ -531,6 +534,7 @@ export function mount(el, params = {}, ctx = {}) {
   const navigate = ctx.navigate || (() => {});
   const page = qs('.factory-page', el) || el;
   const offs = [];
+  state.exporting = false; // 上一次挂载若中途卸载，避免卡在「导出中」
   let disposed = false;
   let latest = { batches: [], tasks: [], lines: [], stats: {}, now: Date.now() };
 
@@ -870,6 +874,62 @@ export function mount(el, params = {}, ctx = {}) {
         if (!result.ok) return toast.error(result.error.message);
         toast.success('已把 ' + (result.data.accounts || 0) + ' 个账号的计划时钟归零');
         return load({ quiet: true });
+      }
+
+      // 排产快照导出：守卫/读取(local.get)/脱敏/文件名全部在 productionApi.exportSnapshot()；本页只做防连点、下载与提示
+      if (target.closest('[data-action="export-snapshot"]')) {
+        if (state.exporting) return undefined;
+        const exportBtn = target.closest('[data-action="export-snapshot"]');
+        state.exporting = true;
+        if (exportBtn) {
+          exportBtn.disabled = true;
+          exportBtn.textContent = '导出中…';
+        }
+        try {
+          const result = await apiRef.exportSnapshot();
+          if (disposed) return undefined;
+          if (!result || !result.ok) {
+            return toast.error((result && result.error && result.error.message) || '导出排产快照失败');
+          }
+          const snapshot = result.data.snapshot;
+          const filename = result.data.filename;
+          let url = '';
+          let link = null;
+          try {
+            const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+            url = URL.createObjectURL(blob);
+            link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+          } catch (error) {
+            if (link && link.parentNode) link.parentNode.removeChild(link);
+            if (url) {
+              try { URL.revokeObjectURL(url); } catch (ignore) { /* 释放失败不影响提示 */ }
+            }
+            return toast.error('导出排产快照失败：' + ((error && error.message) || '当前浏览器不支持文件导出'));
+          }
+          if (link) link.remove();
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (ignore) { /* 已释放 */ } }, 3000);
+          const productionCount = snapshot.lines.length + snapshot.tasks.length + snapshot.batches.length;
+          if (!productionCount) {
+            // 只有日志（或全空）不算有排产数据：info 文案带日志条数，绝不报 0/0/0 的成功计数
+            toast.info('当前没有排产数据，已导出空快照（含 ' + snapshot.logs.length + ' 条日志），仍可导入小程序查看说明');
+          } else {
+            toast.success('已导出排产快照：' + snapshot.batches.length + ' 个批次 / '
+              + snapshot.tasks.length + ' 个任务 / ' + snapshot.lines.length + ' 条订单行');
+          }
+          return undefined;
+        } catch (error) {
+          return toast.error('导出排产快照失败：' + ((error && error.message) || '未知错误'));
+        } finally {
+          state.exporting = false;
+          if (exportBtn) {
+            exportBtn.disabled = false;
+            exportBtn.textContent = '导出排产快照';
+          }
+        }
       }
 
       if (target.closest('[data-action="ingest-orders"]')) {

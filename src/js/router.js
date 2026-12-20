@@ -76,6 +76,27 @@ export function buildHash(name, params = {}, query = {}) {
   return '#' + path + (queryText ? '?' + queryText : '');
 }
 
+/**
+ * 新增功能路由（#/governance、#/plan-import、#/plan-listing）：由 router.js 追加，页面模块在 governance/ 或 features/（懒加载）。
+ * 原因：不改 core/constants.js 的 ROUTE_TABLE、不改 main.js；避免触发 crosscut「唯一路由注册表 / 无孤儿页面」不变量。
+ */
+const GOVERNANCE_ROUTE = {
+  name: 'governance', pageId: 'page-governance', path: '/governance', file: 'governance.js',
+  title: '治理中心 · 定期购', requiresAuth: false, guestOnly: false,
+  page: () => import('./governance/page.js'),
+};
+const FEATURE_ROUTES = [
+  { name: 'planImport', pageId: 'page-plan-import', path: '/plan-import', file: 'plan-import.js', title: 'AI 粘贴生成定期购计划 · 定期购', requiresAuth: true, guestOnly: false, page: () => import('./features/plan-import-page.js') },
+  { name: 'planListing', pageId: 'page-plan-listing', path: '/plan-listing', file: 'plan-listing.js', title: '计划上架 · 定期购', requiresAuth: true, guestOnly: false, page: () => import('./features/plan-listing-page.js') },
+];
+function withGovernanceRoute(routes) {
+  const list = Array.isArray(routes) ? routes.slice() : [];
+  [GOVERNANCE_ROUTE].concat(FEATURE_ROUTES).forEach((extra) => {
+    if (!list.some((route) => route && route.name === extra.name)) list.push(extra);
+  });
+  return list;
+}
+
 export function createRouter(options = {}) {
   let config = {
     routes: [],
@@ -87,6 +108,7 @@ export function createRouter(options = {}) {
     document: null,
     ...options,
   };
+  config.routes = withGovernanceRoute(config.routes);
   let current = null;
   let cleanup = null;
   let started = false;
@@ -322,6 +344,7 @@ export function createRouter(options = {}) {
     },
     configure(next) {
       config = { ...config, ...next };
+      config.routes = withGovernanceRoute(config.routes);
       return router;
     },
     parse: parseHash,

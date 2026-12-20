@@ -820,6 +820,56 @@ export async function clearFactoryData() {
   return ok({ cleared: true });
 }
 
+/* ================================================================== *
+ * 五点五、排产快照导出（只读，生产经理守卫；脱敏后交页面下载）
+ * ================================================================== */
+
+/** 快照脱敏：字符串里的 11 位手机号 → 138****8000（含 u-138... / sourceLineId；前后非数字边界，不误伤时间戳/订单号） */
+const MASK_PHONE_RE = /(^|[^0-9])(1[3-9][0-9]{9})(?![0-9])/g;
+export const maskPhonesInText = (text) => String(text).replace(MASK_PHONE_RE, (all, prefix, phone) => prefix + phone.slice(0, 3) + '****' + phone.slice(7));
+export const maskPhonesDeep = (value) => {
+  if (typeof value === 'string') return maskPhonesInText(value);
+  if (Array.isArray(value)) return value.map(maskPhonesDeep);
+  if (value && typeof value === 'object') {
+    const out = {};
+    Object.keys(value).forEach((key) => { out[key] = maskPhonesDeep(value[key]); });
+    return out;
+  }
+  return value;
+};
+
+/** 本地时间戳（用于文件名，不是 UTC）：YYYYMMDD-HHmmss */
+export function localStampOf(date) {
+  const d = date instanceof Date ? date : new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return String(d.getFullYear()) + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+}
+
+/**
+ * 导出排产快照（只读）：先 requireFactory()（未登录 UNAUTHORIZED / 非生产经理 FORBIDDEN）；
+ * 经存储门面 local.get 读四类全局键 → 递归脱敏 → 返回快照与本地时间文件名。
+ * @returns {Promise<{ok:true,data:{snapshot:object,filename:string}}|{ok:false,error:object}>}
+ */
+export async function exportSnapshot() {
+  const guard = await requireFactory();
+  if (guard.error) return guard.error;
+  const readStore = (key) => {
+    const value = local.get(key, []);
+    return Array.isArray(value) ? value : [];
+  };
+  const exportedAt = new Date();
+  const snapshot = maskPhonesDeep({
+    type: 'sxg-factory-snapshot',
+    version: 1,
+    exportedAt: exportedAt.toISOString(),
+    lines: readStore(STORAGE_KEYS.factoryLines),
+    tasks: readStore(STORAGE_KEYS.factoryTasks),
+    batches: readStore(STORAGE_KEYS.factoryBatches),
+    logs: readStore(STORAGE_KEYS.factoryLogs),
+  });
+  return ok({ snapshot, filename: 'factory-snapshot-' + localStampOf(exportedAt) + '.json' });
+}
+
 /** 阶段 3 / 2 的状态标签（页面复用） */
 export const productionLabels = {
   batch: batchStatusLabel,
@@ -840,6 +890,7 @@ export const productionApi = {
   setFactoryRole,
   getFactoryRole,
   clearFactoryData,
+  exportSnapshot,
 };
 
 export default productionApi;

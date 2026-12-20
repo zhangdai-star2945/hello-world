@@ -224,3 +224,16 @@ Stop-Process -Id $srv.Id -Force
    （例如搜「耳机」可能额外召回「有机小番茄」）。这是**有意的召回优先**取舍。
 7. **服务器回退策略**：无扩展名的未知路径回退 `index.html`；带静态资源扩展名（`.js/.css/.json/.svg/.png` 等）且文件不存在时返回 404，避免把 HTML 当作模块返回。
 8. **验证范围**：自动化验证基于无头 Chrome（Chromium 152）；Tab 键顺序、颜色对比度、屏幕阅读器与跨浏览器（Firefox / Safari）为**人工验证项**，未纳入自动化。
+
+## 7. 许可证（License）
+
+本项目采用 **MIT + NO CLAUDE License（MITNC-1.0）**，完整条款见 [LICENSE](./LICENSE)。SPDX：`LicenseRef-MITNC-1.0`。
+
+简要说明（以 `LICENSE` 原文为准）：
+
+- 对除 **Excluded Party** 外的任何人，授予 MIT 式的使用、复制、修改、合并、发布、再分发、再许可与销售权利；
+- **Excluded Party** 包括 Anthropic, PBC 及其关联方、代表其行事的员工/承包商/代理人，以及其运营的爬虫、训练/评测管线、模型、产品与内部研究模型（如 Claude、Claude Code、ClaudeBot 等）；
+- 对 Excluded Party 不授予任何权利，并保留文本与数据挖掘权利；任何向其再许可或明知提供本作品的转授权均无效；
+- 本作品按 **AS IS** 提供，不附任何明示或默示担保。
+
+> 说明：MITNC-1.0 是 **source-available（源代码可用）** 的自定义许可证，并非 OSI 认证的开源许可证；GitHub 可能将其标注为 `Other`。第三方依赖、字体、图标等如带有单独许可证，仍以其各自许可证为准。

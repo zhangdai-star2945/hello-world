@@ -31,6 +31,8 @@ import { formatCents, discountRateText } from '../core/money.js';
 import { h, qs, qsa, on, clear, svgIcon } from '../core/dom.js';
 import api from '../api/mock-api.js';
 import planApi from '../api/plan-api.js';
+import * as planListingApi from '../api/plan-listing-api.js';
+import { mountPlanListingProduct } from '../features/plan-listing-product.js';
 import { render as renderCard } from '../components/product-card.js';
 import breadcrumb from '../components/breadcrumb.js';
 import qtyStepper from '../components/qty-stepper.js';
@@ -285,6 +287,11 @@ export function render(params = {}) {
 }
 
 export function mount(el, params = {}, ctx = {}) {
+  // 计划上架商品（新建或已有商品转计划上架）：渲染「未发售/计划上架」专用视图，不进入正常加购流程
+  const plannedId = (params && params.params && params.params.id) || (params && params.id) || '';
+  if (plannedId && planListingApi.getListingByProduct(plannedId)) {
+    return mountPlanListingProduct(el, plannedId, ctx);
+  }
   const navigate = ctx.navigate || (() => {});
   const store = ctx.store;
   const modal = ctx.modal;

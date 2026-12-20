@@ -235,6 +235,7 @@ export function render() {
         'header',
         { class: 'section__head' },
         h('h2', { class: 'section__title' }, '采购任务'),
+        h('a', { class: 'btn btn--sm btn--secondary', href: '#/plan-import', 'data-role': 'entry-plan-import' }, 'AI 粘贴生成计划'),
         h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'new-plan' }, '新建任务'),
       ),
       h('div', { class: 'plans-list__body', 'data-role': 'plan-list' }, skeleton.rows(2, 'order-card', 'plan-skeleton')),
