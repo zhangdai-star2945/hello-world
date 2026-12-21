@@ -442,7 +442,7 @@ async function main() {
   await ev("localStorage.removeItem('sxg:products');");
   await nav('#/', 1600);
   const missingProducts = json(await ev("JSON.stringify({ cards: document.querySelectorAll('[data-role=\"rank-item\"]').length, h1: (document.querySelector('h1') || {}).textContent, products: (JSON.parse(localStorage.getItem('sxg:products') || 'null') || []).length })"));
-  check('16.3 删除单个键 sxg:products 后自动重建目录且首页榜单可用', Number(missingProducts.products) === 18 && Number(missingProducts.cards) >= 2, JSON.stringify(missingProducts));
+  check('16.3 删除单个键 sxg:products 后自动重建目录（26 条，含工业品）且首页榜单可用', Number(missingProducts.products) === 26 && Number(missingProducts.cards) >= 2, JSON.stringify(missingProducts));
   // localStorage 完全不可用
   const preload = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new Error('SecurityError: localStorage denied'); } });" }, sid);
   cdp.events = [];

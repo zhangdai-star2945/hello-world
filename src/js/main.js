@@ -48,6 +48,8 @@ const PAGE_LOADERS = {
   templates: () => import('./pages/templates.js'),
   // C 端「发布闲置」（个人卖家）
   publishIdle: () => import('./pages/publish-idle.js'),
+  // 渠道与推荐返点（路由由 router.js FEATURE_ROUTES 追加；加载表登记避免孤儿页面）
+  channel: () => import('./pages/channel.js'),
   notFound: () => import('./pages/not-found.js'),
 };
 

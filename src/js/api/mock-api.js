@@ -131,6 +131,7 @@ const SEED_CATEGORIES = [
   { id: 'cat-home', name: '家清日用', emoji: '🧴', desc: '纸巾洗衣液，周末补货正合适', order: 4 },
   { id: 'cat-digital', name: '数码家电', emoji: '📱', desc: '耳机台灯小家电，周末换新正合适', order: 5 },
   { id: 'cat-sport', name: '运动户外', emoji: '🏃', desc: '周末出门动一动，装备先备好', order: 6 },
+  { id: 'cat-industrial', name: '工业品', emoji: '🏭', desc: '金属材料、化工原料、精密零部件，企业采购与工业配套', order: 7 },
 ];
 
 /** 分类 id → 中文名（CR-02 参数表「分类」行使用；由 SEED_CATEGORIES 派生，避免第二份真源） */
@@ -384,6 +385,126 @@ const CR01_PRODUCTS = [
 ];
 
 /**
+ * task-81 工业品案例（8 条，p-3001…p-3008；素材规格见 artifacts/dingqigou-20261221/industrial-products-catalog-v1.md）。
+ * 仅追加到种子目录：不改旧 18 条商品、旧分类、旧促销/零售订单行为；价格为参考零售价（整数分），
+ * 规格价 = 首项基准价 priceCents + priceDeltaCents；工业品均为现货演示案例、不参与周末促销。
+ */
+const INDUSTRIAL_PRODUCTS = [
+  {
+    id: 'p-3001', title: '316L 不锈钢精密带材 0.2mm×300mm', subtitle: '冷轧光亮退火 · 抗拉≥515MPa · 医疗/化工/精密弹片', categoryId: 'cat-industrial',
+    brand: '华东金属材料', priceCents: 2850, originPriceCents: 3280, sales: 126, tags: ['企业采购', '质保书随货', '支持定制分条'], emoji: '⚙️', stock: 1800,
+    unit: 'kg', specLabel: '规格',
+    specs: [{ id: 's-02x300', label: '0.2×300mm 卷料', priceDeltaCents: 0 }, { id: 's-03x300', label: '0.3×300mm 卷料', priceDeltaCents: 130 }, { id: 's-05x200', label: '0.5×200mm 卷料', priceDeltaCents: 40 }],
+    dealId: null, rating: 98,
+    desc: [
+      'SUS316L（022Cr17Ni12Mo2）奥氏体不锈钢，低碳高钼，耐点蚀与晶间腐蚀性能优异。',
+      '冷轧 + 光亮退火 + 2B/BA 表面处理，厚度公差 ±0.01mm、宽度公差 ±0.2mm，卷重 50–200kg 可按需分条。',
+      '典型应用于医疗器械、化工反应釜衬件、精密弹片、连接器与半导体设备零部件。',
+      '每批随货提供材质证明书 MTC、拉伸/硬度检测与第三方成分复检报告（演示口径），炉号全程可追溯。',
+      '木托盘 + 防潮膜 + 防磕碰护角包装，常备库存，支持小批量试样与定尺分条加工。',
+    ],
+  },
+  {
+    id: 'p-3002', title: '7075-T6 航空铝板 5–50mm', subtitle: 'Al-Zn-Mg-Cu 高强铝合金 · 抗拉≥572MPa · 超声探伤', categoryId: 'cat-industrial',
+    brand: '晟航铝业', priceCents: 3800, originPriceCents: 4380, sales: 88, tags: ['航空级', '超声探伤', '企业采购'], emoji: '🛩️', stock: 960,
+    unit: 'kg', specLabel: '规格',
+    specs: [{ id: 's-10x1250x2500', label: '10×1250×2500mm', priceDeltaCents: 0 }, { id: 's-20x1250x2500', label: '20×1250×2500mm', priceDeltaCents: 150 }, { id: 's-50x1250x2500', label: '50×1250×2500mm', priceDeltaCents: 400 }],
+    dealId: null, rating: 97,
+    desc: [
+      '7075-T6 高强铝合金属 Al-Zn-Mg-Cu 系，强度接近钢、密度约 2.81g/cm³，适合轻量化结构件。',
+      '抗拉强度 ≥572MPa、屈服强度 ≥503MPa、硬度 HB≥150、延伸率 ≥6%。',
+      '板材经固溶 + 人工时效 T6 处理，内应力低，适用于无人机机架、航空结构件、精密模具、夹具与高端运动器材。',
+      '每批随附原厂质保书、化学成分与力学性能报告，支持超声探伤（AA 级，按 ASTM E2375 约定，演示范围）。',
+      '库存规格可零切、定尺锯切，木箱托盘发货。',
+    ],
+  },
+  {
+    id: 'p-3003', title: '工业级无水乙醇 99.9%（200L/桶）', subtitle: '低水分 · 低酸度 · 电子清洗/萃取溶剂', categoryId: 'cat-industrial',
+    brand: '科净化学', priceCents: 128000, originPriceCents: 148000, sales: 57, tags: ['危险化学品经营许可（演示）', '每批COA', '工业清洗级'], emoji: '🧪', stock: 42,
+    unit: '桶', specLabel: '规格',
+    specs: [{ id: 's-200l', label: '200L 内涂钢桶', priceDeltaCents: 0 }, { id: 's-4x200l', label: '200L×4 桶托盘', priceDeltaCents: 378000 }, { id: 's-25l', label: '25L 小桶', priceDeltaCents: -108200 }],
+    dealId: null, rating: 96,
+    desc: [
+      '工业级无水乙醇，乙醇质量分数 ≥99.9%，水分 ≤0.05%，酸度（以乙酸计）≤0.002%，蒸发残渣 ≤0.001%，甲醇 ≤0.01%，外观无色透明、无可见杂质。',
+      '适用于电子元器件清洗、涂料稀释、制药提取、实验室分析与精细化工合成。',
+      '采用 200L 内涂钢桶 / 25L 塑料桶 / 200L×4 桶托盘包装，充氮保护，阴凉通风处密闭储存，远离火种热源。',
+      '每批提供 COA、SDS 与危险货物运输随车单据（演示），支持批次留样追溯。',
+      '按危险化学品管理要求销售，采购方需具备相应经营/使用资质（演示口径）。',
+    ],
+  },
+  {
+    id: 'p-3004', title: 'PA66+30%玻纤增强尼龙颗粒（阻燃 V-0）', subtitle: '汽车级工程塑料 · 高刚性 · 低吸水 · 无卤阻燃', categoryId: 'cat-industrial',
+    brand: '华东工程塑料', priceCents: 2680, originPriceCents: 3080, sales: 143, tags: ['UL94 V-0（演示）', '汽车级', '低吸水'], emoji: '🧱', stock: 3200,
+    unit: 'kg', specLabel: '规格',
+    specs: [{ id: 's-25kg', label: '25kg 袋装', priceDeltaCents: 0 }, { id: 's-500kg', label: '500kg 吨袋', priceDeltaCents: -60 }, { id: 's-25kgx40', label: '25kg×40 袋 托盘', priceDeltaCents: -30 }],
+    dealId: null, rating: 98,
+    desc: [
+      'PA66 + 30% 长/短切玻璃纤维增强，无卤阻燃体系，UL94 V-0（1.6mm 演示数据）。',
+      '拉伸强度 ≥175MPa、弯曲模量 ≥8,500MPa、热变形温度（1.8MPa）≥240℃、密度约 1.36g/cm³、介电强度 ≥20kV/mm。',
+      '适用于汽车接插件、充电枪外壳、电动工具壳体、工业连接器与断路器结构件。',
+      '低吸水、尺寸稳定、耐化学介质，注塑前建议 80–90℃ 干燥 4 小时（水分 ≤0.2%）。',
+      '25kg 铝箔防潮袋 + 纸箱/托盘包装，随批提供 COA、RoHS/REACH 报告与物性表（演示）。',
+    ],
+  },
+  {
+    id: 'p-3005', title: 'SUS304 外六角螺栓 M10×40 A2-70（100只/盒）', subtitle: '国标六角头 · 固溶钝化 · 耐盐雾 240h', categoryId: 'cat-industrial',
+    brand: '恒力紧固件', priceCents: 4200, originPriceCents: 4880, sales: 210, tags: ['国标GB/T 5782', 'A2-70', '盐雾240h（演示）'], emoji: '🔩', stock: 680,
+    unit: '盒', specLabel: '规格',
+    specs: [{ id: 's-m10-100', label: 'M10×40 100只/盒', priceDeltaCents: 0 }, { id: 's-m10-500', label: 'M10×40 500只/箱', priceDeltaCents: 15600 }, { id: 's-m12-100', label: 'M12×50 100只/盒', priceDeltaCents: 1400 }],
+    dealId: null, rating: 97,
+    desc: [
+      'SUS304（A2-70）奥氏体不锈钢外六角螺栓，公称规格 M10×40，全牙/半牙按 GB/T 5782 约定，螺纹公差 6g，表面固溶钝化处理。',
+      '抗拉强度 ≥700MPa、规定非比例延伸强度 Rp0.2≥450MPa，中性盐雾试验 240h 无红锈（批次抽检，演示）。',
+      '适用于光伏支架、食品机械、化工管道、户外设备与精密机柜。',
+      '100 只/盒、500 只/箱，防潮内袋 + 纸箱包装；另有 M12×50 规格可选。',
+      '随批提供材质证明、硬度/保证载荷与盐雾检测报告（演示），可提供 304/316 材质及非标定做。',
+    ],
+  },
+  {
+    id: 'p-3006', title: 'SAC305 无铅锡膏 Type4 500g/罐', subtitle: 'Sn96.5Ag3.0Cu0.5 · 无卤 · 冷藏运输', categoryId: 'cat-industrial',
+    brand: '微科焊接材料', priceCents: 16800, originPriceCents: 19200, sales: 175, tags: ['无卤', 'J-STD-004（参考）', '冷藏运输'], emoji: '🔌', stock: 240,
+    unit: '罐', specLabel: '规格',
+    specs: [{ id: 's-t4-500', label: 'Type4 500g/罐', priceDeltaCents: 0 }, { id: 's-t4-1kg', label: 'Type4 1kg/罐', priceDeltaCents: 15000 }, { id: 's-t3-500', label: 'Type3 500g/罐', priceDeltaCents: -600 }],
+    dealId: null, rating: 98,
+    desc: [
+      'SAC305 无铅焊锡膏，合金 Sn96.5Ag3.0Cu0.5，粉末 Type4（20–38μm），金属含量 88.5±0.5%，无卤素配方，残留低、润湿性好。',
+      '适用于 SMT 消费电子、汽车电子、工业控制与 IoT 模组回流焊。',
+      '使用前需冷藏 2–10℃ 储存，回温 4 小时以上并充分搅拌，开封后建议 24 小时内用完，氮气回流可获得更佳良率。',
+      '500g 真空罐装 + 冰袋泡沫箱冷链发出，随批提供 COA、RoHS 报告与冷藏记录（演示）。',
+      '保质期 6 个月（未开封 2–10℃）；另可选 Type4 1kg/罐与 Type3 500g/罐。',
+    ],
+  },
+  {
+    id: 'p-3007', title: '6205-2RS 深沟球轴承（双面橡胶密封）', subtitle: 'GCr15 轴承钢 · Z1 低噪音 · 电机/减速机通用', categoryId: 'cat-industrial',
+    brand: '恒动轴承', priceCents: 1850, originPriceCents: 2150, sales: 320, tags: ['GCr15轴承钢', 'Z1低噪音', '企业采购'], emoji: '⚙️', stock: 1500,
+    unit: '套', specLabel: '规格',
+    specs: [{ id: 's-6205', label: '6205-2RS 25×52×15', priceDeltaCents: 0 }, { id: 's-6206', label: '6206-2RS 30×62×16', priceDeltaCents: 530 }, { id: 's-6305', label: '6305-2RS 25×62×17', priceDeltaCents: 1100 }],
+    dealId: null, rating: 97,
+    desc: [
+      '6205-2RS 深沟球轴承，内径 25mm、外径 52mm、宽度 15mm，GCr15 高碳铬轴承钢套圈与钢球，真空脱气热处理，硬度 HRC 59–63。',
+      '额定动载荷 Cr 14.0kN、额定静载荷 Cor 7.8kN，极限转速约 9,500r/min（脂润滑，参考），精度 P0（GB/T 307.3），振动等级 Z1。',
+      '双面 NBR 橡胶密封，预填锂基润滑脂，工作温度 -30℃–+100℃。',
+      '适用于电机、减速机、输送线、风机、水泵等工业传动，另可选 6206-2RS、6305-2RS 同系列型号。',
+      '每套独立防锈包装，10 套/盒，随批提供材质/硬度/游隙/振动检测与合格证（演示），支持替代型号选型咨询。',
+    ],
+  },
+  {
+    id: 'p-3008', title: 'E-51 双酚A型环氧树脂（工业级）', subtitle: '高纯度 · 低色度 · 电子灌封/复合材料', categoryId: 'cat-industrial',
+    brand: '蓝海新材料', priceCents: 2350, originPriceCents: 2690, sales: 96, tags: ['电子灌封', '高纯度', '企业采购'], emoji: '🧪', stock: 2400,
+    unit: 'kg', specLabel: '规格',
+    specs: [{ id: 's-25kg', label: '25kg 小桶', priceDeltaCents: 0 }, { id: 's-240kg', label: '240kg 镀锌铁桶', priceDeltaCents: -70 }, { id: 's-25kgx20', label: '25kg×20 桶 托盘', priceDeltaCents: -50 }],
+    dealId: null, rating: 97,
+    desc: [
+      'E-51（E-51/EP-51 双酚 A 型低分子量环氧树脂），环氧当量 184–195 g/eq，环氧值 0.51–0.54 eq/100g。',
+      '25℃ 粘度 10,000–14,000 mPa·s，色度 ≤30 Hazen，水分 ≤0.1%，挥发分 ≤0.5%，可水解氯 ≤0.02%。',
+      '适用于电子元器件灌封、LED 封装、复合材料基体、风电叶片与防腐涂料。',
+      '与常规胺类/酸酐固化剂相容性好，可按需提供配方建议。',
+      '240kg 镀锌铁桶 / 25kg 小桶 / 25kg×20 桶托盘包装，阴凉干燥通风处避光储存，未开封保质期 12 个月；每批提供 COA（环氧值/粘度/色度/水分，演示），支持定制小样。',
+    ],
+  },
+];
+
+/**
  * 既有 12 条的检索字段补全表（01b §8.2：brand 允许空串，keywords 必填 2–8 个、归一化后 2–10 字）
  * 以「补丁表」形式提供，避免改写 01 §6.7 已冻结的价格 / 销量 / 标签数据。
  */
@@ -400,10 +521,21 @@ const PRODUCT_SEARCH_PATCH = {
   'p-1010': { brand: '原木工坊', keywords: ['抽纸', '纸巾', '面巾纸', '纸', '家庭装'] },
   'p-1011': { brand: '净衣', keywords: ['洗衣凝珠', '洗衣液', '凝珠', '清洁', '除菌'] },
   'p-1012': { brand: '家洁', keywords: ['垃圾袋', '厨房垃圾袋', '清洁', '加厚', '抽绳'] },
+  // task-81 工业品案例检索字段（品牌/行业关键词；每个商品 2–8 个关键词）
+  'p-3001': { brand: '华东金属材料', keywords: ['不锈钢带材', '316L', '不锈钢', '精密带钢', '冷轧卷', 'SUS316L', '金属材料'] },
+  'p-3002': { brand: '晟航铝业', keywords: ['7075铝板', '7075', '航空铝板', '铝合金', '铝板', 'T6', '金属材料'] },
+  'p-3003': { brand: '科净化学', keywords: ['无水乙醇', '乙醇', '酒精', '工业乙醇', '溶剂', '清洗剂', '化工原料'] },
+  'p-3004': { brand: '华东工程塑料', keywords: ['PA66', '尼龙颗粒', '尼龙', '玻纤增强', '工程塑料', '阻燃尼龙', '塑料粒子'] },
+  'p-3005': { brand: '恒力紧固件', keywords: ['304螺栓', '不锈钢螺栓', '外六角螺栓', 'SUS304', 'A2-70', '紧固件', 'M10'] },
+  'p-3006': { brand: '微科焊接材料', keywords: ['无铅锡膏', '锡膏', 'SAC305', '焊锡膏', 'SMT', '焊接材料', 'Type4'] },
+  'p-3007': { brand: '恒动轴承', keywords: ['深沟球轴承', '轴承', '6205', '6205-2RS', '滚动轴承', 'GCr15', '密封轴承'] },
+  'p-3008': { brand: '蓝海新材料', keywords: ['环氧树脂', 'E-51', 'EP-51', '双酚A', '环氧胶', '电子灌封', '树脂'] },
 };
 
-/** 商品种子全量：01 §6.7 的 12 条 + CR-01 的 6 条 = 18 条（RUL-11） */
-const SEED_PRODUCTS = BASE_PRODUCTS.filter((product) => !/^p-20/.test(product.id)).concat(CR01_PRODUCTS);
+/** 旧版种子目录（01 §6.7 的 12 条 + CR-01 的 6 条 = 18 条）；用于判断老库是否需要非破坏性追加工业品 */
+const LEGACY_SEED_PRODUCTS = BASE_PRODUCTS.filter((product) => !/^p-20/.test(product.id)).concat(CR01_PRODUCTS);
+/** 商品种子全量：旧 18 条 + task-81 工业品 8 条 = 26 条 */
+const SEED_PRODUCTS = LEGACY_SEED_PRODUCTS.concat(INDUSTRIAL_PRODUCTS);
 
 /* ------------------------------------------------------------------ *
  * CR-05 · 代表性商品的结构化规格参数 + 执行标准（docs/15 §三 3.1）
@@ -513,6 +645,140 @@ const CR05_PROFILES = {
     ],
     standards: { national: 'GB 4943.1-2022', quality: '合格品（CCC 认证）', extra: 'GB/T 9254.1-2021' },
   },
+  /* ---------- task-81 工业品案例：每个商品 11–12 行结构化参数、四分组齐全 ---------- */
+  'p-3001': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '华东金属材料（苏锡精密）', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: 'SUS316L（022Cr17Ni12Mo2）奥氏体不锈钢', filterable: true, key: 'material' },
+      { group: '基础参数', label: '表面', value: '2B / BA 光亮退火' },
+      { group: '基础参数', label: '产地', value: '江苏无锡', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '厚度', value: '0.2 / 0.3 / 0.5mm（厚度公差 ±0.01mm）' },
+      { group: '规格参数', label: '宽度', value: '300 / 200mm（宽度公差 ±0.2mm）' },
+      { group: '规格参数', label: '卷重', value: '50–200kg，可按需分条' },
+      { group: '规格参数', label: '包装', value: '木托盘 + 防潮膜 + 防磕碰护角' },
+      { group: '规格参数', label: '供货方式', value: '常备库存，支持小批量试样与定尺分条' },
+      { group: '执行标准', label: '产品标准', value: 'GB/T 3280-2015 不锈钢冷轧钢板和钢带' },
+      { group: '执行标准', label: '试验方法', value: 'GB/T 228.1-2021 金属材料拉伸试验' },
+      { group: '质量与证明', label: '力学性能与证明', value: '抗拉强度 ≥515MPa；规定塑性延伸强度 Rp0.2 随批检测；每批随货提供材质证明书 MTC、拉伸/硬度检测与第三方成分复检报告（演示），炉号全程可追溯' },
+    ],
+    standards: { national: 'GB/T 3280-2015', quality: '抗拉强度≥515MPa', extra: 'GB/T 228.1-2021' },
+  },
+  'p-3002': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '晟航铝业', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: '7075-T6（Al-Zn-Mg-Cu 系高强铝合金）', filterable: true, key: 'material' },
+      { group: '基础参数', label: '状态', value: 'T6 固溶 + 人工时效' },
+      { group: '基础参数', label: '产地', value: '山东临沂', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '厚度', value: '10 / 20 / 50mm（覆盖 5–50mm 常用规格）' },
+      { group: '规格参数', label: '幅面', value: '1250×2500mm，可零切/定尺锯切' },
+      { group: '规格参数', label: '密度', value: '约 2.81g/cm³' },
+      { group: '规格参数', label: '包装', value: '木箱托盘' },
+      { group: '执行标准', label: '板材标准', value: 'GB/T 3880.2-2024 一般工业用铝及铝合金板、带材 第2部分：力学性能' },
+      { group: '执行标准', label: '成分/探伤约定', value: 'GB/T 3190-2020 变形铝及铝合金化学成分；超声探伤按 ASTM E2375（AA 级，按需，演示范围）' },
+      { group: '质量与证明', label: '力学性能', value: '抗拉强度 ≥572MPa；屈服强度 ≥503MPa；硬度 HB≥150；延伸率 ≥6%' },
+      { group: '质量与证明', label: '随批文件', value: '原厂质保书、化学成分与力学性能报告；超声探伤报告按需提供（演示口径，以实际批次报告为准）' },
+    ],
+    standards: { national: 'GB/T 3880.2', quality: '抗拉≥572MPa', extra: 'GB/T 3190 / ASTM E2375（探伤约定）' },
+  },
+  'p-3003': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '科净化学', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质/有效成分', value: '无水乙醇（工业级，乙醇质量分数 ≥99.9%）', filterable: true, key: 'material' },
+      { group: '基础参数', label: 'CAS', value: '64-17-5' },
+      { group: '基础参数', label: '产地', value: '江苏南京', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '乙醇含量', value: '≥99.9%（质量分数）' },
+      { group: '规格参数', label: '水分', value: '≤0.05%' },
+      { group: '规格参数', label: '酸度/残渣/甲醇', value: '酸度（以乙酸计）≤0.002%；蒸发残渣 ≤0.001%；甲醇 ≤0.01%' },
+      { group: '规格参数', label: '包装', value: '25L 小桶 / 200L 内涂钢桶 / 200L×4 桶托盘' },
+      { group: '规格参数', label: '储存', value: '充氮保护，阴凉通风处密闭储存，远离火种热源' },
+      { group: '执行标准', label: '参考标准', value: 'GB/T 678-2023 化学试剂 无水乙醇（参考）；GB/T 6820 工业用乙醇（参考）' },
+      { group: '质量与证明', label: '每批文件', value: '每批 COA、SDS、危险货物运输随车单据（演示）、批次留样追溯' },
+      { group: '质量与证明', label: '合规提示', value: '无色透明、无可见杂质；按危险化学品管理要求销售，采购方需具备相应经营/使用资质（演示口径）' },
+    ],
+    standards: { national: 'GB/T 678-2023（参考）', quality: '乙醇≥99.9%', extra: 'GB/T 6820' },
+  },
+  'p-3004': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '华东工程塑料', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: 'PA66 + 30% 玻璃纤维增强（PA66-GF30）', filterable: true, key: 'material' },
+      { group: '基础参数', label: '阻燃等级', value: 'UL94 V-0（1.6mm，演示数据）；无卤阻燃体系', filterable: true, key: 'grade' },
+      { group: '基础参数', label: '产地', value: '浙江余姚', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '拉伸强度', value: '≥175MPa' },
+      { group: '规格参数', label: '弯曲模量', value: '≥8,500MPa' },
+      { group: '规格参数', label: '热变形温度', value: '≥240℃（1.8MPa）' },
+      { group: '规格参数', label: '密度 / 介电强度', value: '密度约 1.36g/cm³；介电强度 ≥20kV/mm' },
+      { group: '规格参数', label: '成型收缩率', value: '0.3–0.6%' },
+      { group: '规格参数', label: '包装', value: '25kg 铝箔防潮袋 + 纸箱 / 托盘（25kg×40 袋）' },
+      { group: '执行标准', label: '性能/阻燃参考', value: 'GB/T 1040.2 / ISO 527-2（拉伸）；UL94 / IEC 60695（阻燃参考）' },
+      { group: '质量与证明', label: '随批文件与使用', value: '每批 COA、RoHS/REACH 报告（演示）；建议 80–90℃×4h 干燥，注塑前水分 ≤0.2%，低吸水、低翘曲' },
+    ],
+    standards: { national: 'GB/T 1040.2', quality: '拉伸强度≥175MPa', extra: 'UL94 V-0 / IEC 60695' },
+  },
+  'p-3005': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '恒力紧固件', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: 'SUS304 / A2-70 奥氏体不锈钢', filterable: true, key: 'material' },
+      { group: '基础参数', label: '规格', value: 'M10×40（另可选 M12×50）' },
+      { group: '基础参数', label: '产地', value: '浙江嘉兴', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '螺纹', value: '公制 M10（M12×50 规格为 M12）' },
+      { group: '规格参数', label: '长度', value: '40mm（M12×50 规格为 50mm）' },
+      { group: '规格参数', label: '螺纹公差', value: '6g' },
+      { group: '规格参数', label: '表面处理', value: '固溶钝化' },
+      { group: '规格参数', label: '包装', value: '100只/盒（M10×40）；500只/箱（M10×40）；100只/盒（M12×50）' },
+      { group: '执行标准', label: '执行标准', value: 'GB/T 5782-2016 六角头螺栓；GB/T 3098.6-2023 不锈钢螺栓机械性能' },
+      { group: '质量与证明', label: '机械性能与检测', value: '抗拉强度 ≥700MPa；Rp0.2 ≥450MPa；中性盐雾 240h 无红锈（抽检/演示）；随批材质证明、硬度/保证载荷与盐雾检测报告（演示）' },
+    ],
+    standards: { national: 'GB/T 5782-2016', quality: 'A2-70', extra: 'GB/T 3098.6-2023' },
+  },
+  'p-3006': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '微科焊接材料', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '合金', value: 'Sn96.5Ag3.0Cu0.5（SAC305 无铅焊锡膏）', filterable: true, key: 'material' },
+      { group: '基础参数', label: '粉径', value: 'Type4，20–38μm（另可选 Type3）', filterable: true, key: 'grade' },
+      { group: '基础参数', label: '产地', value: '广东深圳', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '金属含量', value: '88.5±0.5%' },
+      { group: '规格参数', label: '卤素', value: '无卤 / 低卤，残留低、润湿性好' },
+      { group: '规格参数', label: '粘度', value: '约 200Pa·s（可调）' },
+      { group: '规格参数', label: '包装', value: '500g 真空罐（另有 1kg/罐、Type3 500g/罐）' },
+      { group: '规格参数', label: '储存与使用', value: '2–10℃ 冷藏；回温 ≥4h 并充分搅拌；开封后建议 24h 内用完' },
+      { group: '执行标准', label: '参照标准', value: 'IPC J-STD-004 / J-STD-005 / J-STD-006（参考）' },
+      { group: '质量与证明', label: '随批文件与质保', value: '每批 COA、RoHS 报告与冷藏记录（演示）；未开封 2–10℃ 保质期 6 个月；支持氮气回流' },
+    ],
+    standards: { national: 'IPC J-STD-004/005', quality: 'SAC305 Type4', extra: 'RoHS（演示）' },
+  },
+  'p-3007': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '恒动轴承', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '型号', value: '6205-2RS（同系列可选 6206-2RS / 6305-2RS）' },
+      { group: '基础参数', label: '材质', value: 'GCr15 高碳铬轴承钢套圈与钢球（真空脱气热处理）', filterable: true, key: 'material' },
+      { group: '基础参数', label: '产地', value: '浙江慈溪', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '内径', value: '25mm' },
+      { group: '规格参数', label: '外径', value: '52mm' },
+      { group: '规格参数', label: '宽度', value: '15mm' },
+      { group: '规格参数', label: '额定载荷', value: '动载荷 Cr 14.0kN；静载荷 Cor 7.8kN' },
+      { group: '规格参数', label: '极限转速', value: '约 9,500r/min（脂润滑，参考）' },
+      { group: '规格参数', label: '密封与精度', value: '双面 NBR 橡胶密封（2RS）；精度 P0；振动等级 Z1' },
+      { group: '执行标准', label: '执行标准', value: 'GB/T 276-2013 深沟球轴承外形尺寸；GB/T 307.3-2017 滚动轴承 通用技术规则' },
+      { group: '质量与证明', label: '质量与检测', value: '硬度 HRC59–63；预填锂基润滑脂；工作温度 -30℃~+100℃；10 套/盒独立防锈包装；材质/硬度/游隙/振动检测报告与合格证（演示）' },
+    ],
+    standards: { national: 'GB/T 276-2013', quality: 'P0 / Z1', extra: 'GB/T 307.3-2017' },
+  },
+  'p-3008': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '蓝海新材料', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '产品', value: 'E-51 / EP-51 双酚 A 型低分子量环氧树脂（工业级）', filterable: true, key: 'material' },
+      { group: '基础参数', label: 'CAS', value: '25068-38-6' },
+      { group: '基础参数', label: '产地', value: '江苏南通', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '环氧当量', value: '184–195 g/eq' },
+      { group: '规格参数', label: '环氧值', value: '0.51–0.54 eq/100g' },
+      { group: '规格参数', label: '粘度', value: '10,000–14,000 mPa·s（25℃）' },
+      { group: '规格参数', label: '色度/水分/挥发分', value: '色度 ≤30 Hazen；水分 ≤0.1%；挥发分 ≤0.5%' },
+      { group: '规格参数', label: '包装', value: '25kg 小桶 / 240kg 镀锌铁桶 / 25kg×20 桶托盘' },
+      { group: '执行标准', label: '执行标准', value: 'GB/T 13657-2011 双酚A型环氧树脂' },
+      { group: '质量与证明', label: '质量与储存', value: '每批 COA（环氧值/粘度/色度/水分，演示）；可水解氯 ≤0.02%；阴凉干燥通风处避光储存，未开封保质期 12 个月；支持定制小样' },
+    ],
+    standards: { national: 'GB/T 13657-2011', quality: '环氧值 0.51–0.54', extra: '环氧当量 184–195 g/eq' },
+  },
 };
 
 /** 取某商品的结构化资料（没有则 null，调用方据此回退 buildProductParams） */
@@ -541,6 +807,7 @@ const SEED_CERT_ISSUER = {
   'cat-home': '日用消费品质量检测中心',
   'cat-digital': '电子信息产品质量检验中心',
   'cat-sport': '体育用品质量检测中心',
+  'cat-industrial': '工业品质量检验检测中心',
 };
 
 const SEED_CERT_BASE_AT = Date.UTC(2026, 0, 1);
@@ -1067,10 +1334,76 @@ function writeCatalog() {
   local.set(STORAGE_KEYS.products, withProfiles(SEED_PRODUCTS, SEED_CATEGORY_NAMES));
   local.set(STORAGE_KEYS.deals, SEED_DEALS);
   // CR-05：种子在售批次（商城开箱即可购买）；演示数据被清空后买家侧会退回按库存购买
+  syncSeedSaleBatches();
+}
+
+/** 目录种子修订号：2 = 追加工业品分类与 8 个工业品案例（不升 SCHEMA_VERSION、不重置用户数据） */
+const CATALOG_SEED_REVISION = 2;
+
+/**
+ * 保证种子商品都有在售批次（不覆盖已有批次、不重复补）。
+ * 新装：写入全部种子批次；老库升级：只追加本次缺失商品（p-3001…p-3008）的批次。
+ */
+function syncSeedSaleBatches() {
+  const seeded = buildSeedBatches();
   const existingSale = local.get(STORAGE_KEYS.saleBatches, []);
   if (!Array.isArray(existingSale) || !existingSale.length) {
-    local.set(STORAGE_KEYS.saleBatches, buildSeedBatches());
+    local.set(STORAGE_KEYS.saleBatches, seeded);
+    return seeded.length;
   }
+  const presentIds = new Set(existingSale.map((batch) => batch && batch.productId));
+  const missing = seeded.filter((batch) => !presentIds.has(batch.productId));
+  if (missing.length) local.set(STORAGE_KEYS.saleBatches, existingSale.concat(missing));
+  return missing.length;
+}
+
+/**
+ * task-81：老用户 localStorage 非破坏升级——旧 schemaVersion 3 的 18 商品 / 6 分类库，
+ * 在不清空用户自建闲置、B 端商品编辑、购物车、订单、用户的前提下，追加 cat-industrial 与 8 个工业品。
+ * 以 meta.catalogSeedRevision 标记已升级；已升级库若种子商品缺失则走既有全量重建自愈逻辑。
+ */
+function upgradeCatalogSeedRevision() {
+  const result = { updated: false, addedProducts: 0, addedCategories: 0, addedBatches: 0 };
+  const meta = local.get(STORAGE_KEYS.meta, null) || {};
+  if (Number(meta.catalogSeedRevision || 0) >= CATALOG_SEED_REVISION) return result;
+  const storedProducts = local.get(STORAGE_KEYS.products, []);
+  const storedCategories = local.get(STORAGE_KEYS.categories, []);
+  if (!Array.isArray(storedProducts) || !storedProducts.length || !Array.isArray(storedCategories)) return result;
+  const products = storedProducts.slice();
+  const categories = storedCategories.slice();
+  const haveProduct = new Set(products.map((product) => product && product.id));
+  const haveCategory = new Set(categories.map((category) => category && category.id));
+  const addCategories = SEED_CATEGORIES.filter((category) => !haveCategory.has(category.id));
+  if (addCategories.length) {
+    categories.push(...addCategories);
+    local.set(STORAGE_KEYS.categories, categories);
+    result.addedCategories = addCategories.length;
+  }
+  const categoryNames = { ...SEED_CATEGORY_NAMES, ...Object.fromEntries(categories.map((category) => [category.id, category.name])) };
+  const addProducts = SEED_PRODUCTS.filter((product) => !haveProduct.has(product.id));
+  if (addProducts.length) {
+    products.push(...withProfiles(addProducts, categoryNames));
+    local.set(STORAGE_KEYS.products, products);
+    result.addedProducts = addProducts.length;
+  }
+  const existingBatches = local.get(STORAGE_KEYS.saleBatches, []);
+  const newProductIds = new Set(addProducts.map((product) => product.id));
+  if (Array.isArray(existingBatches) && existingBatches.length) {
+    const presentBatchIds = new Set(existingBatches.map((batch) => batch && batch.productId));
+    const addBatches = buildSeedBatches().filter((batch) => newProductIds.has(batch.productId) && !presentBatchIds.has(batch.productId));
+    if (addBatches.length) {
+      local.set(STORAGE_KEYS.saleBatches, existingBatches.concat(addBatches));
+      result.addedBatches = addBatches.length;
+    }
+  } else {
+    // 老库没有任何在售批次（例如曾被清空）：按现行种子一次性补齐，保持开箱可买
+    const seeded = buildSeedBatches();
+    local.set(STORAGE_KEYS.saleBatches, seeded);
+    result.addedBatches = seeded.length;
+  }
+  local.set(STORAGE_KEYS.meta, { ...meta, catalogSeedRevision: CATALOG_SEED_REVISION });
+  result.updated = result.addedProducts > 0 || result.addedCategories > 0 || result.addedBatches > 0;
+  return result;
 }
 
 const readEvents = (key) => {
@@ -1204,11 +1537,14 @@ export function bootstrap(options = {}) {
   //    C 端「发布闲置」会把用户自建商品（p-idle-xxx）写进同一张 sxg:products 表，
   //    按旧口径每次刷新都被判成"目录过期"→ writeCatalog 把用户刚发布的闲置冲掉（实测踩到过）。
   //    "多出商品"是合法状态；只有"种子商品缺失"才需要重建目录。
+  const catalogSeedRevision = Number(meta && meta.catalogSeedRevision) || 0;
   const catalogStale =
     !Array.isArray(stored) ||
     storedList.length === 0 ||
     storedList.some((product) => !product || !product.id) ||
-    SEED_PRODUCTS.some((product) => !storedIds.has(product.id));
+    // 旧种子 18 条缺失 → 既有全量重建（自愈）；旧库仅缺 task-81 新增工业品时走非破坏追加，不冲用户数据
+    LEGACY_SEED_PRODUCTS.some((product) => !storedIds.has(product.id)) ||
+    (catalogSeedRevision >= CATALOG_SEED_REVISION && SEED_PRODUCTS.some((product) => !storedIds.has(product.id)));
   const usersMissing = readUsers().length === 0;
   // QA-04：users 表为空（含被写入非法 JSON 后降级为空）时也必须重建演示账号，使 RUL-08 的承诺可自愈
   const needSeed = options.force === true || !meta || meta.schemaVersion !== SCHEMA_VERSION || catalogStale || usersMissing;
@@ -1217,15 +1553,17 @@ export function bootstrap(options = {}) {
     // QA-CR02-01：表空 → 全量种子；表非空 → 只补缺失的演示账号，绝不覆盖真实用户
     if (usersMissing) writeDemoAccounts();
     else ensureDemoAccounts();
-    local.set(STORAGE_KEYS.meta, { schemaVersion: SCHEMA_VERSION, seededAt: nowTs(), appVersion: 'v1.0.0' });
+    local.set(STORAGE_KEYS.meta, { schemaVersion: SCHEMA_VERSION, catalogSeedRevision: CATALOG_SEED_REVISION, seededAt: nowTs(), appVersion: 'v1.0.0' });
     const events = writeSeedEvents(true);
     return { seeded: true, catalog: withProfiles(SEED_PRODUCTS, SEED_CATEGORY_NAMES).length, users: readUsers().length, events };
   }
   const events = writeSeedEvents(false);
+  // task-81：旧库非破坏追加工业品分类/商品/批次（幂等；不触碰用户数据）
+  const upgrade = upgradeCatalogSeedRevision();
   // CR-04：老安装也要能拿到「生产经理」演示账号（ensureDemoAccounts 只补缺失的，绝不覆盖真实用户）
   ensureDemoAccounts();
   if (!local.get(STORAGE_KEYS.ui, null)) local.set(STORAGE_KEYS.ui, { lastRoute: '#/' });
-  return { seeded: false, catalog: 0, users: readUsers().length, events };
+  return { seeded: false, catalog: 0, users: readUsers().length, events, upgrade };
 }
 
 /** 清空演示数据（个人中心「清空演示数据」）。meta 一并清除，下次启动重新种子化 */

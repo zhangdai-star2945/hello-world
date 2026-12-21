@@ -669,3 +669,49 @@
   .identity-banner--compact .identity-banner__actions { flex-wrap: wrap; }
   .demand-ai__entry { flex-wrap: wrap; }
 }
+
+/* ===== task-79 渠道管理与一级推荐返点（独立渠道域 UI） ===== */
+.channel-view-switch { display:flex; gap:8px; align-items:center; }
+.channel-identity-bar { display:grid; grid-template-columns:minmax(170px,1.3fr) minmax(180px,1.3fr) minmax(150px,1fr) minmax(190px,1.5fr) auto; gap:8px 10px; align-items:end; margin-top:8px; }
+.channel-identity-bar [hidden] { display:none !important; }
+.channel-field .field__label { font-size:12px; }
+.channel-identity-note { font-size:12px; color:#374151; background:#f3f4f6; border-radius:8px; padding:6px 8px; align-self:center; line-height:1.5; }
+.channel-identity-actions { align-self:center; }
+.channel-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.channel-main { display:flex; flex-direction:column; gap:12px; margin-top:12px; }
+.channel-card { padding:14px 16px; }
+.channel-subcard { margin-top:10px; padding:10px 12px; border:1px solid #e5e7eb; border-radius:10px; background:#fafafa; }
+.channel-subcard .demand-review__subtitle { margin:0 0 6px; font-size:14px; }
+.channel-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:8px 12px; align-items:end; }
+.channel-check-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding-bottom:6px; }
+.channel-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 12px; padding:10px 12px; border:1px solid #e5e7eb; border-radius:10px; margin-top:8px; background:#fff; }
+.channel-row__main { flex:1 1 420px; min-width:0; line-height:1.65; font-size:13px; }
+.channel-row__meta { flex:1 1 100%; font-size:12px; color:#6b7280; }
+.channel-row__controls { display:flex; gap:6px; align-items:center; flex-shrink:0; flex-wrap:wrap; }
+.channel-row__controls--wrap { justify-content:flex-start; margin-top:6px; }
+.channel-row__controls .input { width:auto; max-width:220px; }
+.channel-muted { color:#6b7280; font-size:12px; }
+.channel-warn { color:#b45309; }
+.channel-table-wrap { overflow-x:auto; margin-top:8px; }
+.channel-table { width:100%; border-collapse:collapse; font-size:12px; }
+.channel-table th, .channel-table td { border:1px solid #e5e7eb; padding:5px 6px; text-align:left; vertical-align:top; }
+.channel-table th { background:#f3f4f6; white-space:nowrap; }
+.channel-summary-row { display:flex; flex-wrap:wrap; gap:8px 16px; font-size:13px; font-weight:600; margin:6px 0; color:#374151; }
+.channel-direct-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:8px; margin-top:6px; }
+.channel-direct-card { border:1px solid #e5e7eb; border-radius:10px; padding:8px 10px; background:#fafafa; font-size:13px; line-height:1.6; }
+.channel-kv-row { display:flex; flex-wrap:wrap; gap:4px 16px; margin-top:6px; }
+.channel-kv { font-size:13px; margin:2px 0; }
+.channel-kv__k { color:#6b7280; margin-right:6px; }
+.channel-kv__v { font-weight:600; }
+.channel-operators { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:6px; }
+.channel-op { display:inline-flex; align-items:center; gap:4px; background:#f3f4f6; border-radius:999px; padding:2px 8px; font-size:12px; }
+.channel-op-add { display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; }
+.channel-audit-row { font-size:12px; padding:5px 0; border-bottom:1px dashed #e5e7eb; word-break:break-word; line-height:1.6; }
+.channel-refund-form { margin-top:8px; padding:8px 10px; border:1px dashed #d1d5db; border-radius:8px; background:#fffbeb; flex:1 1 100%; }
+.channel-refund-line { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:6px; font-size:12px; }
+.channel-refund-line .input { width:140px; }
+.channel-page .input--sm { padding:5px 7px; font-size:12px; min-height:0; height:auto; }
+.channel-page .btn--sm { min-height:0; padding:5px 9px; font-size:12px; }
+.channel-empty { padding:8px 0; }
+@media (max-width: 900px) { .channel-identity-bar { grid-template-columns:1fr 1fr; } }
+@media (max-width: 600px) { .channel-identity-bar { grid-template-columns:1fr; } .channel-row__controls { flex-shrink:1; } }

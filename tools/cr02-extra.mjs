@@ -160,7 +160,7 @@ async function sectionA() {
   const all = await api.getProducts({});
   const nonInt = all.data.list.filter((p) => !Number.isInteger(p.priceCents) || !Number.isInteger(p.originPriceCents));
   check('A11 目录内全部 priceCents / originPriceCents 为整数分', nonInt.length === 0, '非整数条数=' + nonInt.length);
-  check('A12 getProducts({}) 不带分页仍返回全部 18 条（H1）', all.data.list.length === 18, 'len=' + all.data.list.length);
+  check('A12 getProducts({}) 不带分页仍返回全部 26 条（H1）', all.data.list.length === 26, 'len=' + all.data.list.length);
   check('A13 getProducts({}) 返回 paginated=false（不显式传参不生效分页）', all.data.paginated === false, 'paginated=' + all.data.paginated);
 
   const f1 = await api.getProducts({ brands: ['\u58f0\u9614'], price: '10000-20000' });
@@ -187,12 +187,13 @@ async function sectionA() {
 
   const pg1 = (await api.getProducts({ page: 1, pageSize: 12 })).data.list.map((p) => p.id);
   const pg2 = (await api.getProducts({ page: 2, pageSize: 12 })).data.list.map((p) => p.id);
+  const pg3 = (await api.getProducts({ page: 3, pageSize: 12 })).data.list.map((p) => p.id);
   const inter = pg1.filter((id) => pg2.indexOf(id) >= 0);
-  check('A20 page1(12) 与 page2(6) 零交集', pg1.length === 12 && pg2.length === 6 && inter.length === 0, 'p1=' + pg1.length + ' p2=' + pg2.length + ' 交集=' + inter.length);
+  check('A20 page1(12) 与 page2(12) 零交集，page3(2) 与两页零交集（26 件分 3 页）', pg1.length === 12 && pg2.length === 12 && pg3.length === 2 && inter.length === 0 && pg3.every((id) => pg1.indexOf(id) < 0 && pg2.indexOf(id) < 0), 'p1=' + pg1.length + ' p2=' + pg2.length + ' p3=' + pg3.length + ' 交集=' + inter.length);
 
   const cats = await api.getCategories();
   const catArr = Array.isArray(cats.data) ? cats.data : (cats.data.list || []);
-  check('A21 种子规模 18 商品 / 6 分类', all.data.list.length === 18 && catArr.length === 6, 'products=' + all.data.list.length + ' cats=' + catArr.length);
+  check('A21 种子规模 26 商品 / 7 分类（含 task-81 工业品案例与 cat-industrial）', all.data.list.length === 26 && catArr.length === 7, 'products=' + all.data.list.length + ' cats=' + catArr.length);
 
   const det = (await api.getProduct('p-1013')).data.product;
   check('A22 p-1013 有 2 组 SKU 且第二组含缺货项',
@@ -248,8 +249,8 @@ async function sectionB() {
       survives ? '\u5b58\u6d3b' : '\u4e22\u5931\uff01\u5347\u7ea7\u540e users=[' + after.map((u) => u.phone).join(',') + ']\uff0c\u800c sxg:cart/orders \u952e\u4ecd\u6b8b\u7559 \u2192 \u5b64\u513f\u6570\u636e');
     check('B2 升级后 meta.schemaVersion 已置为 3', JSON.parse(ls.getItem('sxg:meta')).schemaVersion === 3, ls.getItem('sxg:meta'));
     const prods = JSON.parse(ls.getItem('sxg:products'));
-    check('B3 升级后目录已重建为 18 条 v3 结构（带 shopName 等派生字段）',
-      prods.length === 18 && prods[0].shopName !== undefined && prods[0].skuGroups !== undefined, '字段数=' + Object.keys(prods[0]).length);
+    check('B3 升级后目录已重建为 26 条 v3 结构（带 shopName 等派生字段，含 task-81 工业品 8 条）',
+      prods.length === 26 && prods[0].shopName !== undefined && prods[0].skuGroups !== undefined, '字段数=' + Object.keys(prods[0]).length);
   }
 
   {
@@ -261,7 +262,7 @@ async function sectionB() {
     try { boot = mod.bootstrap(); } catch (e) { threw = e; }
     check('B4 被塞入非法 JSON 后 bootstrap 不抛异常', threw === null, threw ? String(threw && threw.message) : 'ok seeded=' + (boot && boot.seeded));
     const selfHeal = (await mod.getProducts({})).data.list.length;
-    check('B5 非法 JSON 后目录自愈为 18 条', selfHeal === 18, 'len=' + selfHeal);
+    check('B5 非法 JSON 后目录自愈为 26 条', selfHeal === 26, 'len=' + selfHeal);
   }
 
   {
@@ -487,7 +488,7 @@ async function sectionC() {
       '})()',
     ])));
     check('CR02-1a 1280px 分类页存在可见的左侧分类树（含「全部商品」）', r.hasTree && r.visible && r.hasAll, JSON.stringify(r));
-    check('CR02-1b 分类树节点数 >=7（6 分类 + 全部商品）', r.nodes >= 7, 'nodes=' + r.nodes + ' 当前高亮=' + JSON.stringify(r.current));
+      check('CR02-1b 分类树节点数 >=8（7 分类 + 全部商品，含 task-81 工业品）', r.nodes >= 8, 'nodes=' + r.nodes + ' 当前高亮=' + JSON.stringify(r.current));
     const before = await evalIn(cdp, pg.sid, 'JSON.stringify(Array.from(document.querySelectorAll("[data-role=\'product-grid\'] [data-product-id]")).map(function(n){return n.getAttribute("data-product-id");}))');
     await evalIn(cdp, pg.sid, L([
       '(() => { const t = document.querySelector("[data-role=\'category-tree\']");',
@@ -563,7 +564,7 @@ async function sectionC() {
       '    grid: document.querySelectorAll("[data-role=\'product-grid\'] [data-product-id]").length });',
       '})()',
     ])));
-    check('CR02-2g 「清空全部」后条件条隐藏、网格恢复第 1 页 12 条（18 件分 2 页）、URL 无筛选参数',
+      check('CR02-2g 「清空全部」后条件条隐藏、网格恢复第 1 页 12 条（26 件分 3 页）、URL 无筛选参数',
       c.grid === 12 && (c.hidden === true || c.vis === false) && !/brands=|price=/.test(c.hash), JSON.stringify(c));
     await closePage(pg.targetId);
   }
@@ -608,21 +609,26 @@ async function sectionC() {
       '  const b2 = pag && pag.querySelector("[data-action=\'page\'][data-page=\'2\']");',
       '  if (b2) b2.click();',
       '  await new Promise(function(r){setTimeout(r,1000);});',
-      '  const p2 = ids();',
-      '  const pag2 = document.querySelector("[data-role=\'pagination\']");',
-      '  const nx = pag2 && pag2.querySelector("[data-action=\'page\'][data-page=\'next\']");',
-      '  const pv = pag2 && pag2.querySelector("[data-action=\'page\'][data-page=\'prev\']");',
-      '  const cur = pag2 && pag2.querySelector("[aria-current=\'page\']");',
-      '  return JSON.stringify({ p1: p1, p2: p2, btns: btns, hash: location.hash,',
-      '    nextDis: nx ? nx.disabled : null, prevDis: pv ? pv.disabled : null, cur: cur ? cur.textContent.trim() : null });',
+          '  const p2 = ids(); const hash2 = location.hash;',
+          '  const pag2 = document.querySelector("[data-role=\'pagination\']");',
+          '  const nx2 = pag2 && pag2.querySelector("[data-action=\'page\'][data-page=\'next\']");',
+          '  if (nx2) nx2.click();',
+          '  await new Promise(function(r){setTimeout(r,1000);});',
+          '  const p3 = ids();',
+          '  const pag3 = document.querySelector("[data-role=\'pagination\']");',
+          '  const nx = pag3 && pag3.querySelector("[data-action=\'page\'][data-page=\'next\']");',
+          '  const pv = pag3 && pag3.querySelector("[data-action=\'page\'][data-page=\'prev\']");',
+          '  const cur = pag3 && pag3.querySelector("[aria-current=\'page\']");',
+          '  return JSON.stringify({ p1: p1, p2: p2, p3: p3, btns: btns, hash2: hash2, hash3: location.hash,',
+          '    nextDis: nx ? nx.disabled : null, prevDis: pv ? pv.disabled : null, cur: cur ? cur.textContent.trim() : null });',
       '})()',
     ])));
-    check('CR02-4a 桌面存在分页器且含页码 1/2', d.btns.some((b) => b.p === '1') && d.btns.some((b) => b.p === '2'), JSON.stringify(d.btns));
-    check('CR02-4b 翻到第 2 页后 URL 含 page=2', /page=2/.test(d.hash), d.hash);
-    check('CR02-4c 第 1 页 12 条 / 第 2 页 6 条且零交集',
-      d.p1.length === 12 && d.p2.length === 6 && d.p1.filter((x) => d.p2.indexOf(x) >= 0).length === 0, 'p1=' + d.p1.length + ' p2=' + d.p2.length);
-    check('CR02-4d 第 2 页时「下一页」disabled、「上一页」可用、当前页=2', d.nextDis === true && d.prevDis === false && d.cur === '2',
-      'next.disabled=' + d.nextDis + ' prev.disabled=' + d.prevDis + ' cur=' + d.cur);
+      check('CR02-4a 桌面存在分页器且含页码 1/2/3（26 件分 3 页）', d.btns.some((b) => b.p === '1') && d.btns.some((b) => b.p === '2') && d.btns.some((b) => b.p === '3'), JSON.stringify(d.btns));
+      check('CR02-4b 翻到第 2 页后 URL 含 page=2', /page=2/.test(d.hash2), d.hash2);
+      check('CR02-4c 第 1 页 12 条 / 第 2 页 12 条 / 第 3 页 2 条且各页零交集',
+        d.p1.length === 12 && d.p2.length === 12 && d.p3.length === 2 && d.p1.filter((x) => d.p2.indexOf(x) >= 0 || d.p3.indexOf(x) >= 0).length === 0 && d.p2.filter((x) => d.p3.indexOf(x) >= 0).length === 0, 'p1=' + d.p1.length + ' p2=' + d.p2.length + ' p3=' + d.p3.length);
+      check('CR02-4d 最后一页（第 3 页，URL page=3）时「下一页」disabled、「上一页」可用、当前页=3', d.nextDis === true && d.prevDis === false && d.cur === '3' && /page=3/.test(d.hash3),
+        'next.disabled=' + d.nextDis + ' prev.disabled=' + d.prevDis + ' cur=' + d.cur);
     const m = JSON.parse(await evalIn(cdp, pg.sid, L([
       '(async () => { const el = document.querySelector("[data-role=\'load-more\']");',
       '  if (!el) return JSON.stringify({ has: false });',
@@ -649,8 +655,8 @@ async function sectionC() {
       '    pagVis: __H.vis(pag) });',
       '})()',
     ])));
-    check('CR02-4f 390px 分类页存在「加载更多」且点击后由 12 增至 18 条、URL 含 page=2',
-      mm.n0 === 12 && mm.n1 === 18 && /page=2/.test(mm.hash), JSON.stringify(mm));
+      check('CR02-4f 390px 分类页存在「加载更多」且点击后由 12 增至 24 条（剩余 2 件）、URL 含 page=2',
+        mm.n0 === 12 && mm.n1 === 24 && /page=2/.test(mm.hash) && String(mm.after).includes('还剩 2 件'), JSON.stringify(mm));
     await closePage(pm.targetId);
   }
 

@@ -217,6 +217,7 @@ export function render(params = {}, ctx = {}) {
           h('a', { class: 'btn btn--sm btn--primary', href: '#/demand-new' }, '发布需求'),
           h('a', { class: 'btn btn--sm btn--secondary', href: '#/my-demands' }, '我的需求'),
           h('a', { class: 'btn btn--sm btn--secondary', href: '#/governance', 'data-role': 'entry-governance' }, '治理中心'),
+          h('a', { class: 'btn btn--sm btn--secondary', href: '#/channel', 'data-role': 'entry-channel' }, '渠道与返点'),
           h('a', { class: 'btn btn--sm btn--secondary', href: '#/plan-import', 'data-role': 'entry-plan-import' }, 'AI 生成计划'),
           h('a', { class: 'btn btn--sm btn--secondary', href: '#/plan-listing', 'data-role': 'entry-plan-listing' }, '计划上架'),
         ),

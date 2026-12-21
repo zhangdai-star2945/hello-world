@@ -652,12 +652,12 @@ async function buyViaCart(productId, specId, qty) {
   return { ok: order.ok, add, order };
 }
 
-await itAsync('① 种子销售批次：36 条、每规格 1 条、按商品聚合 sellableQty 严格 === product.stock', async () => {
+await itAsync('① 种子销售批次：60 条、每规格 1 条、按商品聚合 sellableQty 严格 === product.stock', async () => {
   await freshEnv(PHONE_A, { asFactory: false });
   const batches = saleBatches();
   const products = read('sxg:products');
   const specTotal = products.reduce((sum, item) => sum + ((item.specs || []).length), 0);
-  assert.equal(batches.length, 36, '种子销售批次应为 36 条，实际 ' + batches.length);
+  assert.equal(batches.length, 60, '种子销售批次应为 60 条（旧 18 商品 36 条 + 工业品 8×3 规格 24 条），实际 ' + batches.length);
   assert.equal(batches.length, specTotal, '必须是「每规格 1 条」：批次 ' + batches.length + ' vs 规格 ' + specTotal);
 
   const perProduct = new Map();
@@ -677,23 +677,26 @@ await itAsync('① 种子销售批次：36 条、每规格 1 条、按商品聚�
       '种子证明也只能有 7 个白名单字段：' + batch.batchId);
     assert.ok(String((batch.cert || {}).fileName || '').endsWith('.pdf'), '证明附件必须是文件名：' + batch.batchId);
   }
-  console.log('    · 守恒：18 个商品 / 36 条批次 / 规格数 ' + specTotal + '，逐商品 sellable 之和 === stock');
+  console.log('    · 守恒：26 个商品 / 60 条批次 / 规格数 ' + specTotal + '，逐商品 sellable 之和 === stock');
 });
 
-it('①b 均分余数规则：余数加到**第一个规格**（当前 18 个商品都能整除，余数分支只被合成商品覆盖）', () => {
+it('①b 均分余数规则：余数加到**第一个规格**（p-3004/p-3005 的 stock 除以 3 个规格余 2，真实数据也覆盖该分支）', () => {
   const seedBatches = mockApiModule.__seed.buildSeedBatches || mockApiModule.__seed.SEED_SALE_BATCHES;
   // 合成一个不能整除的商品：7 件 / 2 规格 → 4 + 3
   const synthetic = (mockApiModule.__seed.buildSeedBatches || (() => null))([{ id: 'synthetic', stock: 7, specs: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], Date.UTC(2026, 11, 1));
   assert.ok(Array.isArray(synthetic) && synthetic.length === 2, '合成商品的种子批次应为 2 条');
   assert.deepEqual(synthetic.map((batch) => batch.sellableQty), [4, 3], '余数必须加到第一个规格（4 + 3 = 7）');
   assert.equal(synthetic.reduce((sum, batch) => sum + batch.sellableQty, 0), 7, '余数不得丢失');
-  // 当前真实种子数据：rest 全为 0（所以余数分支在真实数据里从未被触发）
+  // 真实种子数据：26 个商品中 p-3004（stock 3200 / 3 规格余 2）与 p-3005（stock 680 / 3 规格余 2）会触发余数分支
   const realProducts = read('sxg:products');
   const restList = realProducts.map((product) => {
     const count = (product.specs || []).length || 1;
     return { id: product.id, rest: Number(product.stock || 0) % count };
   }).filter((item) => item.rest !== 0);
-  assert.deepEqual(restList, [], '真实种子数据里出现了不能整除的商品（余数分支被触发）：' + JSON.stringify(restList));
+  assert.deepEqual(restList, [{ id: 'p-3004', rest: 2 }, { id: 'p-3005', rest: 2 }], '真实种子数据余数分布应为 p-3004/p-3005 各余 2：' + JSON.stringify(restList));
+  const realBatches = saleBatches();
+  assert.deepEqual(realBatches.filter((batch) => batch.productId === 'p-3004').map((batch) => batch.sellableQty), [1068, 1066, 1066], 'p-3004：3200 件按 3 规格均分，余数 2 全加首规格（1068+1066+1066=3200）');
+  assert.deepEqual(realBatches.filter((batch) => batch.productId === 'p-3005').map((batch) => batch.sellableQty), [228, 226, 226], 'p-3005：680 件按 3 规格均分，余数 2 全加首规格（228+226+226=680）');
   void seedBatches;
 });
 
@@ -1003,4 +1006,3 @@ if (failures.length) {
 } else {
   console.log('\u2713 CR-05 断言全部通过（' + passed + ' 项）');
 }
-

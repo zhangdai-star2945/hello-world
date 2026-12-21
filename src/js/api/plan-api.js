@@ -1015,6 +1015,8 @@ export async function dismissPending(pendingId) {
  *   取「当前市价 −5%」与「未来 90 天确定性行情最低价的 102%」两者中较低的一个，
  *   并保证至少比今天低 1 分。市场演化是确定性的，所以这个阈值 100% 可达，
  *   且不会一建任务就立刻下单（tools/plan-check.mjs 对全部演示商品逐一断言可达性）。
+ *   边界修正（task-81）：个别商品（如工业品 p-3005）当前市价恰是未来 90 天最低点，
+ *   此时不存在"比今天更低"的可达阈值；改为以未来最低价作为阈值，保证推荐任务仍可在 90 天内触发。
  */
 export function recommendDraft(productId, options = {}) {
   const product = findProduct(productId);
@@ -1034,6 +1036,10 @@ export function recommendDraft(productId, options = {}) {
   let threshold = toDime(today * 0.95);
   if (Number.isFinite(forwardMin) && forwardMin > threshold) {
     threshold = Math.min(today - 1, Math.ceil(forwardMin / 10) * 10);
+  }
+  // 当前价已是未来 90 天最低价：任何低于今天的阈值都不可达，放宽为未来最低价（在触及该低点时触发）
+  if (Number.isFinite(forwardMin) && forwardMin >= today) {
+    threshold = forwardMin;
   }
   threshold = Math.max(100, threshold);
   const isoDay = new Date(clockNow(clock)).getDay();

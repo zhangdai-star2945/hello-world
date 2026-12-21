@@ -102,6 +102,7 @@ export const ROUTE_TABLE = [
   { name: 'demandNew', pageId: 'page-demand-new', path: '/demand-new', file: 'demand-new.js', title: '发布需求 · 定期购', requiresAuth: true, guestOnly: false },
   { name: 'demandDetail', pageId: 'page-demand-detail', path: '/demand/:id', file: 'demand-detail.js', title: '需求详情 · 定期购', requiresAuth: false, guestOnly: false },
   { name: 'myDemands', pageId: 'page-my-demands', path: '/my-demands', file: 'my-demands.js', title: '我的需求 · 定期购', requiresAuth: true, guestOnly: false },
+  { name: 'channel', pageId: 'page-channel', path: '/channel', file: 'channel.js', title: '渠道与推荐返点 · 定期购', requiresAuth: true, guestOnly: false },
   { name: 'addresses', pageId: 'page-addresses', path: '/addresses', file: 'addresses.js', title: '收货地址 · 定期购', requiresAuth: true, guestOnly: false },
   { name: 'templates', pageId: 'page-templates', path: '/templates', file: 'templates.js', title: '我的清单 · 定期购', requiresAuth: true, guestOnly: false },
   // C 端「发布闲置」：个人卖家上架二手闲置（单规格 / 无批次 / 在售 ≤5 件）
@@ -119,7 +120,7 @@ export const ROUTE_TABLE = [
 export const PROFILE_GUARD_EXEMPT = ['login', 'notFound'];
 
 /** 01 §5.5：受保护路由 */
-export const PROTECTED_ROUTES = ['cart', 'orders', 'profile', 'security', 'plans', 'planEdit', 'factory', 'productsAdmin', 'demandNew', 'myDemands', 'templates', 'addresses', 'publishIdle'];
+export const PROTECTED_ROUTES = ['cart', 'orders', 'profile', 'security', 'plans', 'planEdit', 'factory', 'productsAdmin', 'demandNew', 'myDemands', 'channel', 'templates', 'addresses', 'publishIdle'];
 
 /** RUL-07 / 01 §5.5：redirect 回跳黑名单（前缀匹配） */
 export const REDIRECT_BLOCKLIST = ['/login', '/register', '/onboarding'];
@@ -1094,6 +1095,7 @@ export const SHOP_BY_CATEGORY = {
   'cat-home': 'shop-clean',
   'cat-digital': 'shop-digital',
   'cat-sport': 'shop-digital',
+  'cat-industrial': 'shop-market',
 };
 
 /** 分类 → 店铺对象；未知分类回落「囤货超市」并保持字段完整（页面不得出现 undefined） */
@@ -2176,4 +2178,3 @@ MESSAGES.idle = {
   published: '发布成功，正在跳转到商品详情',
   loginRequired: '请先登录后再发布闲置',
 };
-
