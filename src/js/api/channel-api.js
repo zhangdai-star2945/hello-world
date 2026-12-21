@@ -20,10 +20,19 @@ function readRaw() {
 /** 幂等：仅当无有效状态时写入种子；已有状态永不重置 */
 export function ensureChannelSeed() {
   const existing = readRaw();
-  if (existing) return existing;
+  if (existing) {
+    const dirty = needsDefaults(existing);
+    engine.ensureStateDefaults(existing);
+    if (dirty) { try { local.set(KEY, existing); } catch (e) { /* 增量补默认字段失败不影响本次内存读取 */ } }
+    return existing;
+  }
   const seeded = createChannelSeedState(Date.now());
   try { local.set(KEY, seeded); } catch (e) { /* 存储降级时仍返回内存种子 */ }
   return seeded;
+}
+function needsDefaults(s) {
+  if (!Array.isArray(s.referralRequests) || !Array.isArray(s.settlementBatches) || !s._seq || !Number.isFinite(Number(s._seq.taxConfig)) || !Number.isFinite(Number(s._seq.referralRequest))) return true;
+  return Object.values(s.merchants || {}).some((m) => !m || !Array.isArray(m.taxConfigs) || !m.settlementConfig || typeof m.settlementConfig !== 'object' || m.settlementConfig.allowReferralChangeRequest === undefined || m.settlementConfig.cycle === undefined || m.settlementConfig.method === undefined || m.settlementConfig.notes === undefined);
 }
 export function resetChannelDemo() {
   const seeded = createChannelSeedState(Date.now());
@@ -76,6 +85,27 @@ export function confirmRebate(rebateId, payload) { return withWrite((s) => engin
 export function settleRebate(rebateId, payload) { return withWrite((s) => engine.settleRebate(s, rebateId, payload || {})); }
 export function settleRebates(merchantId, rebateIds, payload) { return withWrite((s) => engine.settleRebates(s, merchantId, rebateIds, payload || {})); }
 export function refundOrder(orderId, payload) { return withWrite((s) => engine.refundOrder(s, orderId, payload || {})); }
+/* —— 渠道补全 v2：商品税配 / 结算配置与批次 / 推荐变更申请 / 平台后台 / CSV —— */
+export function setProductTaxConfig(merchantId, payload) { const a = argsOf(merchantId, payload); return withWrite((s) => engine.setProductTaxConfig(s, a.merchantId, a.payload)); }
+export function clearProductTaxConfig(merchantId, productId, options) {
+  if (merchantId && typeof merchantId === 'object') { const o = merchantId; return withWrite((s) => engine.clearProductTaxConfig(s, o.merchantId, o.productId, { ...o, ...(options && typeof options === 'object' ? options : {}) })); }
+  let opts = options === undefined || options === null ? {} : options; if (typeof opts === 'string') opts = { actor: opts };
+  return withWrite((s) => engine.clearProductTaxConfig(s, merchantId, productId, opts));
+}
+export function resolveProductTax(merchantId, productId, atMs) { return withRead((s) => engine.resolveProductTax(s, merchantId, productId, atMs)); }
+export function configureSettlement(merchantId, payload) { const a = argsOf(merchantId, payload); return withWrite((s) => engine.configureSettlement(s, a.merchantId, a.payload)); }
+export function requestReferralChange(payload) { return withWrite((s) => engine.requestReferralChange(s, payload || {})); }
+export function reviewReferralRequest(merchantId, requestId, payload) { return withWrite((s) => engine.reviewReferralRequest(s, merchantId, requestId, payload || {})); }
+export function getPlatformDashboard(actor) { return withRead((s) => engine.getPlatformDashboard(s, actor)); }
+export function platformSetMerchantChannelEnabled(merchantId, enabled, actor) { return withWrite((s) => engine.platformSetMerchantChannelEnabled(s, merchantId, enabled, actor)); }
+export function getPlatformAuditLogs(actor, filters) { return withRead((s) => engine.getPlatformAuditLogs(s, actor, filters || {})); }
+function exportArgs(merchantId, actor, options) {
+  if (merchantId && typeof merchantId === 'object') { const { merchantId: mid, actor: a, ...rest } = merchantId; return { mid, actor: a, options: { ...rest, ...(options && typeof options === 'object' ? options : {}) } }; }
+  return { mid: merchantId, actor, options: options && typeof options === 'object' ? options : {} };
+}
+export function exportRebatesCsv(merchantId, actor, options) { const a = exportArgs(merchantId, actor, options); return withRead((s) => engine.exportRebatesCsv(s, a.mid, a.actor, a.options)); }
+export function exportTaxOrdersCsv(merchantId, actor, options) { const a = exportArgs(merchantId, actor, options); return withRead((s) => engine.exportTaxOrdersCsv(s, a.mid, a.actor, a.options)); }
+export function exportAuditCsv(merchantId, actor, options) { const a = exportArgs(merchantId, actor, options); return withRead((s) => engine.exportAuditCsv(s, a.mid, a.actor, a.options)); }
 export function getMerchantDashboard(merchantId, actor) { return withRead((s) => engine.getMerchantDashboard(s, merchantId, actor)); }
 export function getMemberDashboard(merchantId, memberId, operatorUserId) { return withRead((s) => engine.getMemberDashboard(s, merchantId, memberId, operatorUserId)); }
 export function computeLineTax(netGrossCents, cfg) { return engine.computeLineTax(netGrossCents, cfg); }
@@ -84,11 +114,12 @@ export function allocateOrderDiscount(lines, orderDiscountCents) { return engine
 export const CHANNEL_DEMO = { merchants: ['m-demo-a', 'm-demo-b'], memberMerchantA: ['u-alice', 'u-bob', 'u-carol', 'u-dave', 'u-erin'], memberMerchantB: ['u-alice', 'u-bob', 'u-carol', 'u-frank'], operatorsA: ['u-op1', 'u-op2', 'u-op3'] };
 export const channelApi = {
   ensureChannelSeed, resetChannelDemo, getChannelStateSnapshot,
-  configureMerchant, setChannelEnabled, createLevel, editLevel, setLevelStatus, assignMemberLevel,
+  configureMerchant, setChannelEnabled, configureSettlement, createLevel, editLevel, setLevelStatus, assignMemberLevel,
   setPriceRule, setRebateRule, applyMember, reviewApplication, setMemberStatus, updateMemberPermissions, setMemberSpecialPrice, setMemberSpecialRebateRate,
-  bindReferral, terminateReferral, rebindReferral, grantOperator, revokeOperator,
-  resolvePurchasePrice, resolveRebateRate, computeLineTax, allocateOrderDiscount,
+  bindReferral, terminateReferral, rebindReferral, requestReferralChange, reviewReferralRequest, grantOperator, revokeOperator,
+  setProductTaxConfig, clearProductTaxConfig, resolveProductTax, resolvePurchasePrice, resolveRebateRate, computeLineTax, allocateOrderDiscount,
   createChannelOrder, payOrder, cancelOrder, confirmRebate, settleRebate, settleRebates, refundOrder,
-  getMerchantDashboard, getMemberDashboard, CHANNEL_DEMO,
+  getMerchantDashboard, getMemberDashboard, getPlatformDashboard, platformSetMerchantChannelEnabled, getPlatformAuditLogs,
+  exportRebatesCsv, exportTaxOrdersCsv, exportAuditCsv, CHANNEL_DEMO,
 };
 export default channelApi;

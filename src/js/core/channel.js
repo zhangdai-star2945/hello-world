@@ -9,6 +9,11 @@ export const CHANNEL_STATE_KEY = 'sxg:channel:state';
 export const PRICE_SOURCE_LABEL = { special: '个人特殊价', level: '等级价', 'merchant-default': '商家默认价', none: '无' };
 export const REBATE_SOURCE_LABEL = { special: '个人特殊返点', level: '等级返点', 'merchant-default': '商家默认返点', none: '无' };
 export const REBATE_STATUS_LABEL = { 'pending-confirm': '待确认', 'pending-settle': '待结算', settled: '已结算', reversed: '已冲正/已撤销', cancelled: '已取消' };
+export const PLATFORM_ACTOR_ID = 'u-platform-admin';
+export const SETTLEMENT_CYCLES = ['weekly', 'monthly', 'manual'];
+export const SETTLEMENT_METHODS = ['offline-bank', 'offline-cash', 'other'];
+export const REFERRAL_REQUEST_STATUS_LABEL = { pending: '待审核', approved: '已通过', rejected: '已拒绝', cancelled: '已取消' };
+export const TAX_SOURCE_LABEL = { 'product-config': '商品税配覆盖', product: '商品固定税参', 'merchant-default': '继承商家默认' };
 
 const ok = (data) => ({ ok: true, data });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -19,6 +24,74 @@ const trim = (v) => String(v === null || v === undefined ? '' : v).trim();
 const money = (n) => isInt(n) && n >= 0;
 const newSeq = (state, key) => { state._seq = state._seq || {}; state._seq[key] = (state._seq[key] || 0) + 1; return state._seq[key]; };
 
+/* ============================== 增量字段兼容 / 平台身份 ============================== */
+export function defaultSettlementConfig() {
+  return { cycle: 'manual', method: 'offline-bank', notes: '', allowReferralChangeRequest: true, updatedAt: null, updatedBy: null };
+}
+/** 稳定读取结算配置：旧 state 缺失字段一律回退默认值（manual / offline-bank / 允许成员申请变更） */
+export function settlementConfigOf(merchant) {
+  const d = defaultSettlementConfig();
+  const c = merchant && merchant.settlementConfig && typeof merchant.settlementConfig === 'object' ? merchant.settlementConfig : {};
+  return {
+    cycle: SETTLEMENT_CYCLES.indexOf(c.cycle) >= 0 ? c.cycle : d.cycle,
+    method: SETTLEMENT_METHODS.indexOf(c.method) >= 0 ? c.method : d.method,
+    notes: typeof c.notes === 'string' ? c.notes : '',
+    allowReferralChangeRequest: c.allowReferralChangeRequest === undefined ? true : Boolean(c.allowReferralChangeRequest),
+    updatedAt: c.updatedAt === undefined ? null : c.updatedAt,
+    updatedBy: c.updatedBy === undefined ? null : c.updatedBy,
+  };
+}
+/** 幂等补齐 v1 增量字段（不重置已有数据）；返回 state 本身 */
+export function ensureStateDefaults(state) {
+  if (!state || typeof state !== 'object') return state;
+  if (!Array.isArray(state.referralRequests)) state.referralRequests = [];
+  if (!Array.isArray(state.settlementBatches)) state.settlementBatches = [];
+  if (!Array.isArray(state.audit)) state.audit = [];
+  if (!state._seq || typeof state._seq !== 'object') state._seq = {};
+  for (const k of ['member', 'level', 'priceRule', 'rebateRule', 'referral', 'rebate', 'order', 'operator', 'taxConfig', 'referralRequest']) {
+    if (!Number.isFinite(Number(state._seq[k]))) state._seq[k] = 0;
+  }
+  state.merchants = state.merchants && typeof state.merchants === 'object' ? state.merchants : {};
+  for (const m of Object.values(state.merchants)) {
+    if (!m || typeof m !== 'object') continue;
+    if (!Array.isArray(m.taxConfigs)) m.taxConfigs = [];
+    if (!m.settlementConfig || typeof m.settlementConfig !== 'object') m.settlementConfig = defaultSettlementConfig();
+    else {
+      const d = defaultSettlementConfig();
+      for (const k of ['cycle', 'method', 'notes', 'allowReferralChangeRequest', 'updatedAt', 'updatedBy']) if (m.settlementConfig[k] === undefined) m.settlementConfig[k] = d[k];
+    }
+  }
+  for (const k of ['members', 'operators', 'levels', 'priceRules', 'rebateRules', 'referrals', 'orders', 'rebates', 'refunds', 'catalog']) if (!Array.isArray(state[k])) state[k] = [];
+  return state;
+}
+/** 平台身份：仅 `{role:'platform', userId}` 或演示平台管理员 ID 字符串 */
+export function isPlatformActor(actor) {
+  if (actor === undefined || actor === null || actor === '') return false;
+  if (typeof actor === 'string') return actor === PLATFORM_ACTOR_ID;
+  if (typeof actor === 'object') return actor.role === 'platform' || ((!actor.role) && actor.userId === PLATFORM_ACTOR_ID && !actor.merchantId && !actor.memberId);
+  return false;
+}
+function requirePlatform(actor) {
+  if (!isPlatformActor(actor)) return fail('CHANNEL_FORBIDDEN', '仅平台管理员可访问/操作平台后台接口');
+  return null;
+}
+function isMerchantAdminActor(merchantId, actor) {
+  if (actor === undefined || actor === null || actor === '') return false;
+  if (isPlatformActor(actor)) return false;
+  if (typeof actor === 'string') return actor === merchantId;
+  if (typeof actor === 'object') {
+    if (actor.role && ['merchant', 'admin', 'merchant-admin'].indexOf(actor.role) < 0) return false;
+    if (actor.memberId || actor.memberSubjectId || actor.operatorUserId) return false;
+    return actor.merchantId === merchantId || actor.userId === merchantId;
+  }
+  return false;
+}
+function requireMerchantAdmin(merchantId, actor) {
+  if (actor === undefined || actor === null || actor === '') return null; // 引擎内部调用可省略 actor（等同商家身份）
+  if (!isMerchantAdminActor(merchantId, actor)) return fail('CHANNEL_FORBIDDEN', '仅商家管理员可执行该配置/审核操作（成员、企业操作员、平台账号、其他商家均不可）');
+  return null;
+}
+
 /* ============================== 审计 / 身份 ============================== */
 export function actorLabel(actor, fallback = 'system') {
   if (actor === undefined || actor === null || actor === '') return fallback;
@@ -28,13 +101,13 @@ export function actorLabel(actor, fallback = 'system') {
 }
 function actorBelongs(state, merchantId, actor) {
   if (actor === undefined || actor === null || actor === '') return true; // 纯引擎/内部调用可省略 actor；UI 始终传入
+  if (isPlatformActor(actor)) return false; // 平台账号只能走平台接口（启停 + 审计），不进入商家业务数据面
   if (typeof actor === 'string') {
     if (actor === merchantId) return true;
     return (state.members || []).some((m) => m.merchantId === merchantId && (m.id === actor || m.subjectId === actor))
       || (state.operators || []).some((o) => o.merchantId === merchantId && o.operatorUserId === actor);
   }
   if (typeof actor === 'object') {
-    if (actor.role === 'platform') return true;
     if (actor.merchantId && actor.merchantId !== merchantId) return false;
     if (actor.merchantId === merchantId) return true;
     if (actor.memberId) return (state.members || []).some((m) => m.merchantId === merchantId && (m.id === actor.memberId || m.subjectId === actor.memberId));
@@ -44,6 +117,7 @@ function actorBelongs(state, merchantId, actor) {
   return false;
 }
 function guardActor(state, merchantId, actor) {
+  if (isPlatformActor(actor)) return fail('CHANNEL_FORBIDDEN', '平台管理员仅可启停渠道与审计，不能读取或修改商家价格/返点/成员/推荐/税参/结算等业务数据');
   if (!actorBelongs(state, merchantId, actor)) return fail('CHANNEL_FORBIDDEN', '无权访问该商家的渠道数据（商家隔离）');
   return null;
 }
@@ -113,8 +187,8 @@ export function createChannelSeedState(now=Date.now()) {
       { productId: 'p-b1', merchantId: 'm-demo-b', name: '潮汕手打牛肉丸 2kg', unit: '袋', retailPriceCents: 8800 },
     ],
     merchants: {
-      'm-demo-a': { merchantId: 'm-demo-a', name: '定期购华东渠道商（演示）', channelEnabled: true, taxDefaults: { priceBasis: 'tax-included', nominalRateBp: 1300, actualRateBp: 1300, conversionRateBp: 1300 }, defaultRebateRateBp: 300, rebateRuleVersionSeq: 0, ...seedBase() },
-      'm-demo-b': { merchantId: 'm-demo-b', name: '定期购华南渠道商（演示）', channelEnabled: true, taxDefaults: { priceBasis: 'tax-excluded', nominalRateBp: 900, actualRateBp: 600, conversionRateBp: 600 }, defaultRebateRateBp: 150, rebateRuleVersionSeq: 0, ...seedBase() },
+      'm-demo-a': { merchantId: 'm-demo-a', name: '定期购华东渠道商（演示）', channelEnabled: true, taxDefaults: { priceBasis: 'tax-included', nominalRateBp: 1300, actualRateBp: 1300, conversionRateBp: 1300 }, defaultRebateRateBp: 300, rebateRuleVersionSeq: 0, taxConfigs: [], settlementConfig: defaultSettlementConfig(), ...seedBase() },
+      'm-demo-b': { merchantId: 'm-demo-b', name: '定期购华南渠道商（演示）', channelEnabled: true, taxDefaults: { priceBasis: 'tax-excluded', nominalRateBp: 900, actualRateBp: 600, conversionRateBp: 600 }, defaultRebateRateBp: 150, rebateRuleVersionSeq: 0, taxConfigs: [], settlementConfig: defaultSettlementConfig(), ...seedBase() },
     },
     members: [
       { id: 'u-alice', merchantId: 'm-demo-a', subjectType: 'user', subjectId: 'u-alice', memberType: 'personal', name: 'Alice（金牌渠道·推荐人）', status: 'active', purchasePermission: true, referralPermission: true, levelId: 'lv-a-gold', specialPrices: { 'p-a2': 4200 }, specialRebateRateBp: 500, referrerMemberId: null, ...seedBase() },
@@ -145,8 +219,8 @@ export function createChannelSeedState(now=Date.now()) {
       { id: 'ref-a-alice-bob', merchantId: 'm-demo-a', referrerMemberId: 'u-alice', referredMemberId: 'u-bob', status: 'active', boundAt: t, effectiveFrom: t, effectiveTo: null, terminationReason: '', createdBy: 'seed', updatedBy: 'seed', history: [{ at: t, action: 'bound', by: 'seed', detail: '种子直接推荐关系' }] },
       { id: 'ref-b-alice-bob', merchantId: 'm-demo-b', referrerMemberId: 'u-alice', referredMemberId: 'u-bob', status: 'active', boundAt: t, effectiveFrom: t, effectiveTo: null, terminationReason: '', createdBy: 'seed', updatedBy: 'seed', history: [{ at: t, action: 'bound', by: 'seed', detail: '种子直接推荐关系（华南）' }] },
     ],
-    orders: [], rebates: [], refunds: [], audit: [],
-    _seq: { member: 0, level: 0, priceRule: 0, rebateRule: 0, referral: 0, rebate: 0, order: 0, operator: 0 },
+    orders: [], rebates: [], refunds: [], audit: [], referralRequests: [], settlementBatches: [],
+    _seq: { member: 0, level: 0, priceRule: 0, rebateRule: 0, referral: 0, rebate: 0, order: 0, operator: 0, taxConfig: 0, referralRequest: 0 },
   };
   const addPrice = (merchantId, productId, levelId, memberId, priceCents) => {
     state.priceRules.push({ id: 'pr-a' + (state.priceRules.length + 1), merchantId, productId, levelId: levelId || null, memberId: memberId || null, priceCents, priority: memberId ? 30 : (levelId ? 20 : 10), effectiveFrom: 0, effectiveTo: null, createdBy: 'seed', createdAt: t });
@@ -183,6 +257,7 @@ function validTaxDefaults(td, base) {
 export function configureMerchant(state, merchantId, payload = {}) {
   const id = trim(merchantId || payload.merchantId);
   if (!id) return fail('CHANNEL_INVALID_INPUT', '缺少 merchantId');
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   const at = nowOf(payload.now);
   state.merchants = state.merchants || {};
   const existing = state.merchants[id] || null;
@@ -192,7 +267,9 @@ export function configureMerchant(state, merchantId, payload = {}) {
   if (payload.taxDefaults !== undefined) { const v = validTaxDefaults(payload.taxDefaults, baseTax); if (v.error) return v.error; taxDefaults = v.value; }
   let defaultRebateRateBp = existing ? existing.defaultRebateRateBp : 200;
   if (payload.defaultRebateRateBp !== undefined) { const n = Number(payload.defaultRebateRateBp); if (!isInt(n) || n < 0 || n > 10000) return fail('CHANNEL_INVALID_INPUT', 'defaultRebateRateBp 需为 0–10000 的整数 bp', { field: 'defaultRebateRateBp' }); defaultRebateRateBp = n; }
-  const merchant = existing || { merchantId: id, name: trim(payload.name), channelEnabled: true, taxDefaults, defaultRebateRateBp, rebateRuleVersionSeq: 0, createdAt: at, updatedAt: at };
+  const merchant = existing || { merchantId: id, name: trim(payload.name), channelEnabled: true, taxDefaults, defaultRebateRateBp, rebateRuleVersionSeq: 0, taxConfigs: [], settlementConfig: defaultSettlementConfig(), createdAt: at, updatedAt: at };
+  if (!Array.isArray(merchant.taxConfigs)) merchant.taxConfigs = [];
+  if (!merchant.settlementConfig || typeof merchant.settlementConfig !== 'object') merchant.settlementConfig = defaultSettlementConfig();
   if (payload.name !== undefined) { if (!trim(payload.name)) return fail('CHANNEL_INVALID_INPUT', 'name 不能为空'); merchant.name = trim(payload.name); }
   merchant.taxDefaults = taxDefaults; merchant.defaultRebateRateBp = defaultRebateRateBp;
   if (payload.channelEnabled !== undefined) merchant.channelEnabled = Boolean(payload.channelEnabled);
@@ -216,10 +293,29 @@ export function configureMerchant(state, merchantId, payload = {}) {
 }
 export function setChannelEnabled(state, merchantId, enabled, actor) {
   const g = getMerchant(state, merchantId); if (g.error) return g.error;
-  const guard = guardActor(state, merchantId, actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(merchantId, actor) || guardActor(state, merchantId, actor); if (guard) return guard;
   g.merchant.channelEnabled = Boolean(enabled); g.merchant.updatedAt = Date.now();
   audit(state, { actor, action: enabled ? 'channel.enabled' : 'channel.disabled', merchantId, target: merchantId, detail: { channelEnabled: g.merchant.channelEnabled }, at: g.merchant.updatedAt });
   return ok({ merchant: clone(g.merchant) });
+}
+/** 结算配置：周期 weekly/monthly/manual、方式 offline-bank/offline-cash/other、备注、是否允许成员申请变更推荐人；只做配置记录，不接真实打款/提现 */
+export function configureSettlement(state, merchantId, payload = {}) {
+  ensureStateDefaults(state);
+  const id = trim(merchantId || payload.merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
+  const allowedKeys = ['merchantId', 'actor', 'now', 'cycle', 'method', 'notes', 'allowReferralChangeRequest'];
+  const unknown = Object.keys(payload || {}).filter((k) => allowedKeys.indexOf(k) < 0);
+  if (unknown.length) return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', '未知字段：' + unknown.join('、'), { field: unknown[0] });
+  const before = settlementConfigOf(g.merchant); const next = { ...before }; let provided = 0;
+  if (payload.cycle !== undefined) { if (SETTLEMENT_CYCLES.indexOf(payload.cycle) < 0) return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', 'cycle 只能是 weekly / monthly / manual', { field: 'cycle' }); next.cycle = payload.cycle; provided += 1; }
+  if (payload.method !== undefined) { if (SETTLEMENT_METHODS.indexOf(payload.method) < 0) return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', 'method 只能是 offline-bank / offline-cash / other', { field: 'method' }); next.method = payload.method; provided += 1; }
+  if (payload.notes !== undefined) { if (typeof payload.notes !== 'string') return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', 'notes 需为字符串（≤200 字）', { field: 'notes' }); const notes = payload.notes.trim(); if (notes.length > 200) return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', 'notes 最多 200 字', { field: 'notes' }); next.notes = notes; provided += 1; }
+  if (payload.allowReferralChangeRequest !== undefined) { if (typeof payload.allowReferralChangeRequest !== 'boolean') return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', 'allowReferralChangeRequest 需为布尔值', { field: 'allowReferralChangeRequest' }); next.allowReferralChangeRequest = payload.allowReferralChangeRequest; provided += 1; }
+  if (!provided) return fail('CHANNEL_SETTLEMENT_CONFIG_INVALID', '至少提供 cycle / method / notes / allowReferralChangeRequest 之一');
+  const at = nowOf(payload.now); next.updatedAt = at; next.updatedBy = actorLabel(payload.actor, id);
+  g.merchant.settlementConfig = next;
+  audit(state, { actor: payload.actor || id, action: 'settlement.configure', merchantId: id, target: id, detail: { before, after: clone(next) }, at });
+  return ok({ settlementConfig: clone(next) });
 }
 
 export function createLevel(state, merchantId, payload = {}) {
@@ -389,6 +485,7 @@ function createReferralRecord(state, merchantId, referrerMemberId, referredMembe
 }
 export function applyMember(state, payload = {}) {
   const merchantId = trim(payload.merchantId); const g = getMerchant(state, merchantId); if (g.error) return g.error;
+  if (isPlatformActor(payload.actor)) return fail('CHANNEL_FORBIDDEN', '平台管理员不可提交成员申请或更改成员数据');
   if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，暂不接受新成员申请');
   const subjectType = payload.subjectType === 'enterprise' ? 'enterprise' : (payload.subjectType === 'user' || !payload.subjectType ? 'user' : '');
   if (!subjectType) return fail('CHANNEL_INVALID_INPUT', 'subjectType 只能是 user 或 enterprise');
@@ -507,6 +604,7 @@ export function setMemberSpecialRebateRate(state, merchantId, memberId, rebateRa
 export function bindReferral(state, merchantId, referredMemberId, referrerMemberId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
   const guard = guardActor(state, id, payload.actor || id); if (guard) return guard;
+  if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，不能新增或变更推荐关系');
   if (payload.referrerMemberId && payload.referredMemberId) { const tmp = referrerMemberId; referrerMemberId = referredMemberId; referredMemberId = tmp; }
   const referred = findMember(state, id, referredMemberId); if (!referred) return fail('CHANNEL_NOT_FOUND', '被推荐成员不存在或不属于该商家');
   if (referred.status === 'pending') return fail('CHANNEL_MEMBER_STATE', 'pending 成员请在申请或审核时指定推荐人');
@@ -534,6 +632,7 @@ export function terminateReferral(state, merchantId, referralId, payload = {}) {
 export function rebindReferral(state, merchantId, referredMemberId, newReferrerMemberId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
   const guard = guardActor(state, id, payload.actor || id); if (guard) return guard;
+  if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，不能新增或变更推荐关系');
   const referred = findMember(state, id, referredMemberId); if (!referred) return fail('CHANNEL_NOT_FOUND', '被推荐成员不存在或不属于该商家');
   const newRef = payload.newReferrerMemberId || newReferrerMemberId;
   const v = validateReferrer(state, id, newRef, referred); if (v.error) return v.error;
@@ -545,6 +644,106 @@ export function rebindReferral(state, merchantId, referredMemberId, newReferrerM
   const r = createReferralRecord(state, id, v.referrer.id, referred.id, payload.actor || id, at, reason);
   if (r.error) return r.error;
   return ok({ referral: clone(r.referral), terminated });
+}
+/* ============================== 推荐变更申请（成员本人/授权操作员 → 商家审核） ============================== */
+function currentActiveReferralOf(state, merchantId, member) {
+  return (state.referrals || []).find((r) => r.merchantId === merchantId && r.referredMemberId === member.id && r.status === 'active') || null;
+}
+function memberSelfActorCheck(state, merchantId, member, actor) {
+  const deny = () => ({ error: fail('CHANNEL_FORBIDDEN', '仅成员本人或该成员已授权推荐权限的操作员可提交推荐变更申请（商家请直接改绑；平台不可操作）') });
+  if (actor === undefined || actor === null || actor === '') return { via: 'self' };
+  if (isPlatformActor(actor)) return { error: fail('CHANNEL_FORBIDDEN', '平台管理员不可提交或干预成员推荐变更申请') };
+  const operatorAllowed = (op) => {
+    if (!op || op.merchantId !== merchantId || op.memberId !== member.id || op.status !== 'active') return null;
+    if (!Array.isArray(op.permissionScope) || op.permissionScope.indexOf('referral') < 0) return { error: fail('CHANNEL_OPERATOR_FORBIDDEN', '该操作员未被授权推荐权限，不能提交推荐变更申请') };
+    return { via: 'operator', operatorUserId: op.operatorUserId };
+  };
+  if (typeof actor === 'string') {
+    if (actor === member.id || actor === member.subjectId) return { via: 'self' };
+    if (actor === merchantId) return deny();
+    const op = (state.operators || []).find((o) => o.merchantId === merchantId && o.memberId === member.id && o.operatorUserId === actor);
+    if (op) return operatorAllowed(op);
+    return deny();
+  }
+  if (typeof actor === 'object') {
+    if (actor.merchantId && actor.merchantId !== merchantId) return deny();
+    const mid = actor.memberId || actor.memberSubjectId || '';
+    if (mid) return (mid === member.id || mid === member.subjectId) ? { via: 'self' } : deny();
+    const opUser = actor.operatorUserId || actor.userId || '';
+    if (opUser) {
+      if (opUser === member.id || opUser === member.subjectId) return { via: 'self' };
+      if (opUser === merchantId) return deny();
+      const op = (state.operators || []).find((o) => o.merchantId === merchantId && o.memberId === member.id && o.operatorUserId === opUser);
+      if (op) return operatorAllowed(op);
+    }
+    return deny();
+  }
+  return deny();
+}
+export function requestReferralChange(state, payload = {}) {
+  ensureStateDefaults(state);
+  const merchantId = trim(payload.merchantId); const g = getMerchant(state, merchantId); if (g.error) return g.error;
+  const member = findMember(state, merchantId, payload.memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
+  const who = memberSelfActorCheck(state, merchantId, member, payload.actor); if (who.error) return who.error;
+  if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，暂不受理新的推荐变更申请');
+  if (member.status !== 'active') return fail('CHANNEL_MEMBER_INACTIVE', '仅有效（active）成员可申请变更推荐人（当前：' + member.status + '）');
+  const cfg = settlementConfigOf(g.merchant);
+  if (!cfg.allowReferralChangeRequest) return fail('CHANNEL_REFERRAL_CHANGE_DISABLED', '商家未开启「允许成员申请变更推荐人」，请联系商家处理');
+  const reason = trim(payload.reason);
+  if (!reason || reason.length > 200) return fail('CHANNEL_REFERRAL_REQUEST_INVALID', '申请变更推荐人必须填写原因（1–200 字）', { field: 'reason' });
+  const requestedRaw = trim(payload.requestedReferrerMemberId);
+  if (!requestedRaw) return fail('CHANNEL_REFERRAL_REQUEST_INVALID', '缺少新推荐人 requestedReferrerMemberId', { field: 'requestedReferrerMemberId' });
+  const requested = findMember(state, merchantId, requestedRaw);
+  if (!requested) return fail('CHANNEL_NOT_FOUND', '新推荐人不存在或不属于该商家');
+  if (requested.id === member.id || requested.subjectId === member.subjectId) return fail('REFERRAL_SELF', '不能申请变更为自己推荐自己');
+  if (requested.status !== 'active') return fail('REFERRAL_REFERRER_INVALID', '新推荐人须为 active 状态');
+  if (!requested.referralPermission) return fail('REFERRAL_REFERRER_INVALID', '新推荐人未开通推荐权限');
+  const current = currentActiveReferralOf(state, merchantId, member);
+  const currentReferrerId = current ? current.referrerMemberId : (member.referrerMemberId || null);
+  if (requested.id === currentReferrerId) return fail('CHANNEL_REFERRAL_REQUEST_INVALID', '新推荐人与当前有效推荐人相同，无需申请变更', { field: 'requestedReferrerMemberId' });
+  const dup = state.referralRequests.find((r) => r.merchantId === merchantId && r.memberId === member.id && r.status === 'pending');
+  if (dup) return fail('CHANNEL_REFERRAL_REQUEST_DUPLICATE', '该成员已有待审核的推荐变更申请（' + dup.id + '），请等待商家审核或先由商家处理');
+  const at = nowOf(payload.now); const seq = newSeq(state, 'referralRequest');
+  const rec = { id: 'rrq-' + seq, merchantId, memberId: member.id, requestedReferrerMemberId: requested.id, currentReferrerMemberId: currentReferrerId, currentReferralId: current ? current.id : null, reason, status: 'pending', createdAt: at, createdBy: actorLabel(payload.actor, member.id), updatedAt: at, reviewedBy: null, reviewedAt: null, reviewReason: '', referralId: null, previousReferralId: null, requestedVia: who.via, operatorUserId: who.operatorUserId || null };
+  state.referralRequests.push(rec);
+  audit(state, { actor: payload.actor || member.id, action: 'referralChange.request', merchantId, target: rec.id, detail: { memberId: member.id, currentReferrerMemberId: currentReferrerId, requestedReferrerMemberId: requested.id, reason, via: who.via, operatorUserId: who.operatorUserId || null }, at });
+  return ok({ request: clone(rec) });
+}
+export function reviewReferralRequest(state, merchantId, requestId, payload = {}) {
+  ensureStateDefaults(state);
+  const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const adminActor = payload.actor === undefined || payload.actor === null || payload.actor === '' ? id : payload.actor;
+  if (!isMerchantAdminActor(id, adminActor)) return fail('CHANNEL_FORBIDDEN', '仅商家可审核推荐变更申请（成员/操作员/平台/其他商家不可审核）');
+  const req = state.referralRequests.find((r) => r.id === String(requestId === undefined || requestId === null ? '' : requestId) && r.merchantId === id);
+  if (!req) return fail('CHANNEL_NOT_FOUND', '推荐变更申请不存在或不属于该商家');
+  if (req.status !== 'pending') return fail('CHANNEL_REFERRAL_REQUEST_STATE', '仅待审核（pending）的推荐变更申请可审核（当前：' + req.status + '）');
+  const at = nowOf(payload.now); const approve = payload.approve === true; const reason = trim(payload.reason);
+  if (reason.length > 200) return fail('CHANNEL_REFERRAL_REQUEST_INVALID', '审核原因最多 200 字', { field: 'reason' });
+  const reviewedBy = actorLabel(adminActor, id);
+  if (!approve) {
+    req.status = 'rejected'; req.reviewedBy = reviewedBy; req.reviewedAt = at; req.reviewReason = reason || 'rejected'; req.updatedAt = at;
+    audit(state, { actor: adminActor, action: 'referralChange.reject', merchantId: id, target: req.id, detail: { memberId: req.memberId, requestedReferrerMemberId: req.requestedReferrerMemberId, reason: req.reviewReason }, at });
+    return ok({ request: clone(req), approved: false, referral: null, terminated: [] });
+  }
+  if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，不能通过推荐变更申请');
+  const member = findMember(state, id, req.memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '申请人成员记录不存在');
+  if (member.status !== 'active') return fail('CHANNEL_MEMBER_INACTIVE', '申请人当前不是 active 状态，不能通过推荐变更');
+  const requested = findMember(state, id, req.requestedReferrerMemberId); if (!requested) return fail('CHANNEL_NOT_FOUND', '新推荐人不存在或不属于该商家');
+  if (requested.id === member.id || requested.subjectId === member.subjectId) return fail('REFERRAL_REFERRER_INVALID', '新推荐人不可以是成员本人');
+  if (requested.status !== 'active' || !requested.referralPermission) return fail('REFERRAL_REFERRER_INVALID', '新推荐人已不满足 active + 推荐权限，不能通过（申请保持待审核）');
+  const current = currentActiveReferralOf(state, id, member);
+  let referral = null; let terminated = [];
+  if (current && current.referrerMemberId === requested.id) {
+    referral = current; // 期间商家已手动改绑为同一人：幂等通过，不重复改绑
+  } else {
+    const rb = rebindReferral(state, id, member.id, requested.id, { reason: '推荐变更申请通过：' + req.reason, actor: adminActor, now: at, newReferrerMemberId: requested.id });
+    if (!rb.ok) return rb;
+    referral = rb.data.referral; terminated = rb.data.terminated || [];
+  }
+  req.status = 'approved'; req.reviewedBy = reviewedBy; req.reviewedAt = at; req.reviewReason = reason || 'approved'; req.updatedAt = at;
+  req.referralId = referral.id; req.previousReferralId = terminated.length ? terminated[0].id : (req.currentReferralId || null);
+  audit(state, { actor: adminActor, action: 'referralChange.approve', merchantId: id, target: req.id, detail: { memberId: member.id, from: req.currentReferrerMemberId, to: requested.id, referralId: referral.id, previousReferralId: req.previousReferralId, reason: req.reviewReason }, at });
+  return ok({ request: clone(req), approved: true, referral: clone(referral), terminated: clone(terminated) });
 }
 export function grantOperator(state, merchantId, memberId, operatorUserId, permissionScope, actor) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
@@ -590,6 +789,131 @@ function taxConfigOf(merchant, product) {
     out[k] = n;
   }
   return { config: out };
+}
+/* ============================== 商品级税配覆盖（生效窗口 / 清除回退 / 时点解析） ============================== */
+function hasTaxValue(v) { return v !== undefined && v !== null && v !== ''; }
+function baseTaxOf(merchant, product) {
+  const d = (merchant && merchant.taxDefaults) || {};
+  const pd = product || {};
+  const basis = hasTaxValue(pd.taxBasis) ? pd.taxBasis : (d.priceBasis !== undefined ? d.priceBasis : d.taxBasis);
+  if (['tax-included', 'tax-excluded'].indexOf(basis) < 0) return { error: fail('CHANNEL_TAX_INVALID', '商品/商家税务口径非法：只能 tax-included 或 tax-excluded') };
+  const out = { taxBasis: basis };
+  let explicit = hasTaxValue(pd.taxBasis);
+  for (const k of ['nominalRateBp', 'actualRateBp', 'conversionRateBp']) {
+    const useProduct = hasTaxValue(pd[k]);
+    if (useProduct) explicit = true;
+    const raw = useProduct ? pd[k] : d[k];
+    const n = Number(raw);
+    if (!hasTaxValue(raw) || typeof raw === 'boolean' || !isInt(n) || n < 0 || n > 100000) return { error: fail('CHANNEL_TAX_INVALID', '税务参数 ' + k + ' 非法（需非负整数 bp；商品缺省继承商家）') };
+    out[k] = n;
+  }
+  return { value: out, explicit };
+}
+function validTaxBp(raw) {
+  if (!hasTaxValue(raw) || typeof raw === 'boolean') return null;
+  const n = Number(raw);
+  return isInt(n) && n >= 0 && n <= 100000 ? n : null;
+}
+/** 新增/更新商品级税务覆盖配置；窗口 [effectiveFrom, effectiveTo) 同商品不允许重叠 */
+export function setProductTaxConfig(state, merchantId, payload = {}) {
+  ensureStateDefaults(state);
+  const id = trim(merchantId || payload.merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
+  const product = findProduct(state, id, payload.productId); if (!product) return fail('CHANNEL_PRODUCT_NOT_FOUND', '商品不存在或不属于该商家：' + String(payload.productId || ''));
+  const at = nowOf(payload.now);
+  let target = null;
+  if (hasTaxValue(payload.id)) {
+    target = g.merchant.taxConfigs.find((c) => c.id === trim(payload.id) && c.productId === product.productId) || null;
+    if (!target) return fail('CHANNEL_TAX_CONFIG_NOT_FOUND', '税务配置不存在或不属于该商品：' + trim(payload.id));
+  }
+  const base = baseTaxOf(g.merchant, product); if (base.error) return base.error;
+  const ref = target || base.value;
+  const taxBasis = hasTaxValue(payload.taxBasis) ? payload.taxBasis : ref.taxBasis;
+  if (['tax-included', 'tax-excluded'].indexOf(taxBasis) < 0) return fail('CHANNEL_TAX_CONFIG_INVALID', 'taxBasis 只能是 tax-included 或 tax-excluded', { field: 'taxBasis' });
+  const out = { taxBasis };
+  for (const k of ['nominalRateBp', 'actualRateBp', 'conversionRateBp']) {
+    const raw = hasTaxValue(payload[k]) ? payload[k] : ref[k];
+    const n = validTaxBp(raw);
+    if (n === null) return fail('CHANNEL_TAX_CONFIG_INVALID', k + ' 需为 0–100000 的整数 bp', { field: k });
+    out[k] = n;
+  }
+  let effectiveFrom;
+  if (hasTaxValue(payload.effectiveFrom)) {
+    if (typeof payload.effectiveFrom === 'boolean') return fail('CHANNEL_TAX_CONFIG_INVALID', 'effectiveFrom 需为非负毫秒时间戳', { field: 'effectiveFrom' });
+    effectiveFrom = Number(payload.effectiveFrom);
+    if (!Number.isFinite(effectiveFrom) || effectiveFrom < 0) return fail('CHANNEL_TAX_CONFIG_INVALID', 'effectiveFrom 需为非负毫秒时间戳', { field: 'effectiveFrom' });
+  } else if (target) effectiveFrom = Number(target.effectiveFrom) || 0;
+  else effectiveFrom = at; // 缺省：保存时刻起生效（不追溯历史订单）
+  let effectiveTo = null;
+  if (hasTaxValue(payload.effectiveTo)) {
+    if (typeof payload.effectiveTo === 'boolean') return fail('CHANNEL_TAX_CONFIG_INVALID', 'effectiveTo 需为 null 或晚于 effectiveFrom 的毫秒时间戳', { field: 'effectiveTo' });
+    effectiveTo = Number(payload.effectiveTo);
+    if (!Number.isFinite(effectiveTo)) return fail('CHANNEL_TAX_CONFIG_INVALID', 'effectiveTo 需为 null 或晚于 effectiveFrom 的毫秒时间戳', { field: 'effectiveTo' });
+    if (effectiveTo <= effectiveFrom) return fail('CHANNEL_TAX_CONFIG_INVALID', 'effectiveTo 必须晚于 effectiveFrom（生效窗口 [effectiveFrom, effectiveTo)）', { field: 'effectiveTo' });
+  } else if (target && payload.effectiveTo === undefined) effectiveTo = target.effectiveTo === undefined ? null : target.effectiveTo;
+  if (effectiveTo !== null && effectiveTo <= effectiveFrom) return fail('CHANNEL_TAX_CONFIG_INVALID', 'effectiveTo 必须晚于 effectiveFrom（生效窗口 [effectiveFrom, effectiveTo)）', { field: 'effectiveTo' });
+  for (const c of g.merchant.taxConfigs) {
+    if (target && c.id === target.id) continue;
+    if (!c || c.productId !== product.productId) continue;
+    if (overlaps(Number(c.effectiveFrom) || 0, c.effectiveTo === undefined ? null : c.effectiveTo, effectiveFrom, effectiveTo)) return fail('CHANNEL_TAX_CONFIG_CONFLICT', '同商品已存在生效期重叠的税务配置（' + c.id + '），请调整生效期或先修改/清除原配置');
+  }
+  const actor = payload.actor || id; const by = actorLabel(actor, id);
+  let saved;
+  if (target) {
+    Object.assign(target, out, { effectiveFrom, effectiveTo, status: 'active', updatedAt: at, updatedBy: by });
+    delete target.clearedAt; delete target.clearedBy;
+    saved = target;
+  } else {
+    const seq = newSeq(state, 'taxConfig');
+    saved = { id: 'taxcfg-' + seq, merchantId: id, productId: product.productId, ...out, effectiveFrom, effectiveTo, status: 'active', createdBy: by, createdAt: at, updatedAt: at, updatedBy: by };
+    g.merchant.taxConfigs.push(saved);
+  }
+  g.merchant.updatedAt = at;
+  audit(state, { actor, action: 'taxConfig.set', merchantId: id, target: saved.id, detail: { productId: product.productId, configId: saved.id, update: Boolean(target), ...out, effectiveFrom, effectiveTo }, at });
+  return ok({ config: clone(saved) });
+}
+/** 清除商品当前生效/待生效的税配覆盖：历史窗口截断至清除时刻并保留记录，清除后回退商品固定税参/商家默认 */
+export function clearProductTaxConfig(state, merchantId, productId, options = {}) {
+  ensureStateDefaults(state);
+  let opts = options === undefined || options === null ? {} : options;
+  if (typeof opts === 'string') opts = { actor: opts };
+  const id = trim(merchantId || opts.merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const guard = requireMerchantAdmin(id, opts.actor); if (guard) return guard;
+  const product = findProduct(state, id, productId || opts.productId); if (!product) return fail('CHANNEL_PRODUCT_NOT_FOUND', '商品不存在或不属于该商家：' + String(productId || ''));
+  const at = nowOf(opts.atMs !== undefined ? opts.atMs : opts.now);
+  const by = actorLabel(opts.actor, id); const clearedIds = [];
+  for (const cfg of g.merchant.taxConfigs) {
+    if (!cfg || cfg.productId !== product.productId) continue;
+    if (cfg.status === 'cleared' || cfg.status === 'cancelled') continue;
+    const end = cfg.effectiveTo === undefined || cfg.effectiveTo === null ? Infinity : Number(cfg.effectiveTo);
+    if (!(end > at)) continue; // 已自然到期：属历史记录，不改动
+    const from = Number(cfg.effectiveFrom) || 0;
+    if (from >= at) { cfg.status = 'cancelled'; cfg.effectiveTo = from; } else { cfg.status = 'cleared'; cfg.effectiveTo = at; }
+    cfg.clearedAt = at; cfg.clearedBy = by; cfg.updatedAt = at;
+    clearedIds.push(cfg.id);
+  }
+  if (!clearedIds.length) return fail('CHANNEL_TAX_CONFIG_NOT_FOUND', '该商品没有可清除的生效/待生效税务覆盖配置');
+  g.merchant.updatedAt = at;
+  audit(state, { actor: opts.actor || id, action: 'taxConfig.clear', merchantId: id, target: product.productId, detail: { productId: product.productId, clearedIds: clone(clearedIds), clearedAt: at }, at });
+  return ok({ cleared: true, productId: product.productId, merchantId: id, clearedCount: clearedIds.length, clearedIds: clone(clearedIds), configs: clone(g.merchant.taxConfigs.filter((c) => c && c.productId === product.productId)) });
+}
+/** 时点解析某商品税务口径：生效窗口内商品税配 > 商品固定税参 > 商家默认（逐项继承） */
+export function resolveProductTax(state, merchantId, productId, atMs) {
+  const id = trim(merchantId);
+  const g = getMerchant(state, id); if (g.error) return g.error;
+  const product = findProduct(state, id, productId); if (!product) return fail('CHANNEL_PRODUCT_NOT_FOUND', '商品不存在或不属于该商家：' + String(productId || ''));
+  const at = atMs === undefined || atMs === null || atMs === '' ? Date.now() : Number(atMs);
+  if (!Number.isFinite(at)) return fail('CHANNEL_TAX_CONFIG_INVALID', 'atMs 需为有效时间戳', { field: 'atMs' });
+  const cfgs = (Array.isArray(g.merchant.taxConfigs) ? g.merchant.taxConfigs : []).filter((c) => c && c.productId === product.productId && inWindow(c, at));
+  cfgs.sort((a, b) => ((Number(b.effectiveFrom) || 0) - (Number(a.effectiveFrom) || 0)) || ((Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)));
+  if (cfgs.length) {
+    const c = cfgs[0];
+    const n0 = validTaxBp(c.nominalRateBp); const n1 = validTaxBp(c.actualRateBp); const n2 = validTaxBp(c.conversionRateBp);
+    if (['tax-included', 'tax-excluded'].indexOf(c.taxBasis) < 0 || n0 === null || n1 === null || n2 === null) return fail('CHANNEL_TAX_CONFIG_INVALID', '生效中的商品税务配置参数非法：' + c.id);
+    return ok({ merchantId: id, productId: product.productId, atMs: at, taxBasis: c.taxBasis, nominalRateBp: n0, actualRateBp: n1, conversionRateBp: n2, source: 'product-config', configId: c.id, effectiveFrom: Number(c.effectiveFrom) || 0, effectiveTo: c.effectiveTo === undefined || c.effectiveTo === null ? null : Number(c.effectiveTo) });
+  }
+  const base = baseTaxOf(g.merchant, product); if (base.error) return base.error;
+  return ok({ merchantId: id, productId: product.productId, atMs: at, taxBasis: base.value.taxBasis, nominalRateBp: base.value.nominalRateBp, actualRateBp: base.value.actualRateBp, conversionRateBp: base.value.conversionRateBp, source: base.explicit ? 'product' : 'merchant-default', configId: null, effectiveFrom: null, effectiveTo: null });
 }
 /** 单行税务计算（正整数分；名义/实际/换算率彼此独立，不做税法推断） */
 export function computeLineTax(netGrossCents, cfg = {}) {
@@ -690,8 +1014,10 @@ export function createChannelOrder(state, payload = {}) {
     const lineDiscount = it.discountCents === undefined || it.discountCents === null || it.discountCents === '' ? 0 : Number(it.discountCents);
     if (!isInt(lineDiscount) || lineDiscount < 0) return fail('CHANNEL_ORDER_INVALID', '第 ' + (i + 1) + ' 行优惠需为非负整数分', { field: 'items[' + i + '].discountCents' });
     if (lineDiscount > grossCents) return fail('CHANNEL_ORDER_INVALID', '第 ' + (i + 1) + ' 行优惠不能超过行原价（' + grossCents + ' 分）');
-    const taxCfg = taxConfigOf(g.merchant, product); if (taxCfg.error) return taxCfg.error;
-    temps.push({ lineId: 'L' + (i + 1), product, qty, price: price.data, grossCents, lineDiscount, netBeforeOrderDiscount: grossCents - lineDiscount, taxCfg: taxCfg.config });
+    // 下单时点解析生效税务配置（商品税配覆盖 [effectiveFrom,effectiveTo) > 商品固定字段 > 商家默认），并写入订单行快照
+    const taxRes = resolveProductTax(state, merchantId, product.productId, at); if (!taxRes.ok) return taxRes;
+    const taxCfg = taxRes.data;
+    temps.push({ lineId: 'L' + (i + 1), product, qty, price: price.data, grossCents, lineDiscount, netBeforeOrderDiscount: grossCents - lineDiscount, taxCfg, taxMeta: { taxSource: taxCfg.source, taxConfigId: taxCfg.configId || null, taxConfigEffectiveFrom: taxCfg.effectiveFrom === undefined ? null : taxCfg.effectiveFrom, taxConfigEffectiveTo: taxCfg.effectiveTo === undefined ? null : taxCfg.effectiveTo } });
   }
   const orderDiscountCents = payload.orderDiscountCents === undefined || payload.orderDiscountCents === null || payload.orderDiscountCents === '' ? 0 : Number(payload.orderDiscountCents);
   const allocRes = allocateOrderDiscount(temps.map((t) => ({ netBeforeOrderDiscount: t.netBeforeOrderDiscount })), orderDiscountCents); if (!allocRes.ok) return allocRes;
@@ -715,6 +1041,7 @@ export function createChannelOrder(state, payload = {}) {
       retailUnitPriceCents: t.product.retailPriceCents, channelUnitPriceCents: t.price.priceCents, priceSource: t.price.source, priceRuleId: t.price.ruleId,
       grossCents: t.grossCents, discountCents, lineDiscountCents: t.lineDiscount, orderDiscountAllocCents: allocations[i], netGrossCents,
       taxBasis: tax.taxBasis, nominalRateBp: tax.nominalRateBp, actualRateBp: tax.actualRateBp, conversionRateBp: tax.conversionRateBp, excludedCents: tax.excludedCents, taxCents: tax.taxCents, grossIncludedCents: tax.grossIncludedCents,
+      taxSource: t.taxMeta.taxSource, taxConfigId: t.taxMeta.taxConfigId, taxConfigEffectiveFrom: t.taxMeta.taxConfigEffectiveFrom, taxConfigEffectiveTo: t.taxMeta.taxConfigEffectiveTo,
       referrerMemberId: useRebate ? referrer.id : null, referralId: useRebate ? referral.id : null,
       rebateRateBp: useRebate ? rebateSnap.rateBp : 0, rebateSource: useRebate ? rebateSnap.source : 'none', rebateRuleId: useRebate ? rebateSnap.ruleId : null, rebateRuleVersion: useRebate ? rebateSnap.ruleVersion : null, rebateRulePriority: useRebate ? rebateSnap.priority : 0,
       rebateRuleSnapshot: useRebate ? { ruleId: rebateSnap.ruleId, ruleVersion: rebateSnap.ruleVersion, rateBp: rebateSnap.rateBp, priority: rebateSnap.priority, source: rebateSnap.source, referralId: referral.id, referrerMemberId: referrer.id } : null,
@@ -731,7 +1058,7 @@ export function createChannelOrder(state, payload = {}) {
     refundedNetGrossCents: 0, reversedRebateCents: 0,
   };
   state.orders = state.orders || []; state.orders.push(order);
-  audit(state, { actor: payload.actor || member.id, action: 'order.create', merchantId, target: orderId, detail: { memberId: member.id, operatorUserId: order.operatorUserId, items: items.map((x) => ({ lineId: x.lineId, productId: x.productId, qty: x.qty, channelUnitPriceCents: x.channelUnitPriceCents, priceSource: x.priceSource, rebateRateBp: x.rebateRateBp, rebateSource: x.rebateSource })), totalGrossCents: order.totalGrossCents, orderDiscountCents: Number(orderDiscountCents) || 0 }, at });
+  audit(state, { actor: payload.actor || member.id, action: 'order.create', merchantId, target: orderId, detail: { memberId: member.id, operatorUserId: order.operatorUserId, items: items.map((x) => ({ lineId: x.lineId, productId: x.productId, qty: x.qty, channelUnitPriceCents: x.channelUnitPriceCents, priceSource: x.priceSource, taxSource: x.taxSource, taxConfigId: x.taxConfigId, rebateRateBp: x.rebateRateBp, rebateSource: x.rebateSource })), totalGrossCents: order.totalGrossCents, orderDiscountCents: Number(orderDiscountCents) || 0 }, at });
   return ok({ order: clone(order) });
 }
 export function payOrder(state, orderId, payload = {}) {
@@ -794,10 +1121,38 @@ export function settleRebate(state, rebateId, payload = {}) {
   const rb = findRebate(state, rebateId); if (!rb) return fail('CHANNEL_REBATE_NOT_FOUND', '返点流水不存在');
   const guard = actorGuardRebate(state, rb, payload); if (guard) return guard;
   if (rb.type !== 'referral-l1' || rb.status !== 'pending-settle') return fail('CHANNEL_REBATE_STATE', '仅待结算返点可结算（当前：' + rb.type + '/' + rb.status + '）');
+  ensureStateDefaults(state);
   const at = nowOf(payload.now); const batchId = trim(payload.batchId) || ('BATCH-' + new Date(at).toISOString().slice(0, 10));
-  rb.status = 'settled'; rb.settlementBatchId = batchId; rb.settledAt = at; rb.updatedAt = at; rb.settledBy = actorLabel(payload.actor, rb.merchantId);
-  audit(state, { actor: payload.actor || rb.merchantId, action: 'rebate.settle', merchantId: rb.merchantId, target: rb.id, detail: { amountCents: rb.amountCents, batchId, referrerMemberId: rb.referrerMemberId }, at });
-  return ok({ rebate: clone(rb), batchId });
+  const merchant = state.merchants[rb.merchantId];
+  const recorded = recordSettlementBatch(state, merchant, [rb], { batchId, at, actor: payload.actor || rb.merchantId });
+  rb.status = 'settled';
+  audit(state, { actor: payload.actor || rb.merchantId, action: 'rebate.settle', merchantId: rb.merchantId, target: rb.id, detail: { amountCents: rb.amountCents, batchId, referrerMemberId: rb.referrerMemberId, cycle: recorded.batch.cycle, method: recorded.batch.method }, at });
+  return ok({ rebate: clone(rb), batchId, batch: clone(recorded.batch), already: false });
+}
+/** 写入/合并结算批次快照：批次、周期、方式、备注、笔数、金额、操作人、时间、逐条明细；结算配置在结算时点快照，后续改配置不影响历史 */
+function recordSettlementBatch(state, merchant, targets, { batchId, at, actor }) {
+  const settledBy = actorLabel(actor, merchant.merchantId);
+  const cfg = settlementConfigOf(merchant);
+  const configSnapshot = { cycle: cfg.cycle, method: cfg.method, notes: cfg.notes, allowReferralChangeRequest: cfg.allowReferralChangeRequest };
+  const entries = [];
+  let sum = 0;
+  for (const rb of targets) {
+    rb.status = 'settled'; rb.settlementBatchId = batchId; rb.settledAt = at; rb.updatedAt = at; rb.settledBy = settledBy;
+    rb.settlementSnapshot = { batchId, cycle: cfg.cycle, method: cfg.method, notes: cfg.notes, settledAt: at, settledBy };
+    entries.push({ rebateId: rb.id, orderId: rb.orderId, orderItemId: rb.orderItemId, referrerMemberId: rb.referrerMemberId, amountCents: rb.amountCents, settledAt: at, cycle: cfg.cycle, method: cfg.method, notes: cfg.notes });
+    sum += rb.amountCents;
+  }
+  state.settlementBatches = Array.isArray(state.settlementBatches) ? state.settlementBatches : [];
+  let batch = state.settlementBatches.find((b) => b && b.merchantId === merchant.merchantId && b.batchId === batchId) || null;
+  if (batch) {
+    // 同 batchId 再次结算：合并入同一批次，保留首次创建时间/操作人，追加明细并累计，不覆盖历史
+    for (const e of entries) { if (batch.rebateIds.indexOf(e.rebateId) < 0) { batch.rebateIds.push(e.rebateId); batch.entries.push(e); batch.totalCents += e.amountCents; } }
+    batch.count = batch.rebateIds.length; batch.settledAt = at; batch.settledBy = settledBy; batch.updatedAt = at; batch.cycle = cfg.cycle; batch.method = cfg.method; batch.notes = cfg.notes; batch.configSnapshot = configSnapshot;
+  } else {
+    batch = { batchId, merchantId: merchant.merchantId, rebateIds: entries.map((e) => e.rebateId), count: entries.length, totalCents: sum, cycle: cfg.cycle, method: cfg.method, notes: cfg.notes, configSnapshot, entries, settledAt: at, settledBy, createdAt: at, updatedAt: at };
+    state.settlementBatches.push(batch);
+  }
+  return { batch, totalCents: sum };
 }
 export function settleRebates(state, merchantId, rebateIds, payload = {}) {
   let mid = merchantId; let ids = rebateIds; let opts = payload;
@@ -806,12 +1161,15 @@ export function settleRebates(state, merchantId, rebateIds, payload = {}) {
   mid = trim(mid);
   const g = getMerchant(state, mid); if (g.error) return g.error;
   const guard = guardActor(state, mid, opts.actor || mid); if (guard) return guard;
+  ensureStateDefaults(state);
   let targets;
-  if (Array.isArray(ids)) { targets = []; for (const id of ids) { const rb = findRebate(state, id); if (!rb || rb.merchantId !== mid) return fail('CHANNEL_REBATE_NOT_FOUND', '返点流水不存在或不属于该商家：' + id); if (rb.type !== 'referral-l1' || rb.status !== 'pending-settle') return fail('CHANNEL_REBATE_STATE', '返点 ' + id + ' 当前不可结算（' + rb.type + '/' + rb.status + '）'); targets.push(rb); } }
+  if (Array.isArray(ids)) { targets = []; const seen = new Set(); for (const id of ids) { const key = String(id === undefined || id === null ? '' : id); if (seen.has(key)) continue; seen.add(key); const rb = findRebate(state, id); if (!rb || rb.merchantId !== mid) return fail('CHANNEL_REBATE_NOT_FOUND', '返点流水不存在或不属于该商家：' + id); if (rb.type !== 'referral-l1' || rb.status !== 'pending-settle') return fail('CHANNEL_REBATE_STATE', '返点 ' + id + ' 当前不可结算（' + rb.type + '/' + rb.status + '）'); targets.push(rb); } }
   else targets = (state.rebates || []).filter((r) => r.merchantId === mid && r.type === 'referral-l1' && r.status === 'pending-settle');
   const at = nowOf(opts.now); const batchId = trim(opts.batchId) || ('BATCH-' + new Date(at).toISOString().slice(0, 10)); const settled = [];
-  for (const rb of targets) { rb.status = 'settled'; rb.settlementBatchId = batchId; rb.settledAt = at; rb.updatedAt = at; rb.settledBy = actorLabel(opts.actor || mid); settled.push(clone(rb)); audit(state, { actor: opts.actor || mid, action: 'rebate.settle', merchantId: mid, target: rb.id, detail: { amountCents: rb.amountCents, batchId, referrerMemberId: rb.referrerMemberId, batch: true }, at }); }
-  return ok({ settled, batchId, count: settled.length });
+  if (!targets.length) return ok({ settled: [], batchId, count: 0, totalCents: 0, batch: null, already: false });
+  const recorded = recordSettlementBatch(state, g.merchant, targets, { batchId, at, actor: opts.actor || mid });
+  for (const rb of targets) { settled.push(clone(rb)); audit(state, { actor: opts.actor || mid, action: 'rebate.settle', merchantId: mid, target: rb.id, detail: { amountCents: rb.amountCents, batchId, referrerMemberId: rb.referrerMemberId, batch: true, cycle: recorded.batch.cycle, method: recorded.batch.method }, at }); }
+  return ok({ settled, batchId, count: settled.length, totalCents: recorded.totalCents, batch: clone(recorded.batch), already: false });
 }
 
 /* ============================== 退款 / 返点冲正（按原订单快照） ============================== */
@@ -906,21 +1264,194 @@ export function refundOrder(state, orderId, payload = {}) {
   return ok({ already: false, refund: clone(refundRecord), reversals: reversalRecords, orderStatus: order.status, order: clone(order) });
 }
 
+/* ============================== 异常检测（订单 / 返点 / 隔离） ============================== */
+const PAID_ORDER_STATUSES = ['paid', 'partially-refunded', 'refunded'];
+export function detectAnomalies(state) {
+  const orders = []; const rebates = []; const isolation = [];
+  const st = state || {};
+  const merchants = st.merchants || {};
+  const members = Array.isArray(st.members) ? st.members : [];
+  const catalog = Array.isArray(st.catalog) ? st.catalog : [];
+  const ordersArr = Array.isArray(st.orders) ? st.orders : [];
+  const rebatesArr = Array.isArray(st.rebates) ? st.rebates : [];
+  const findM = (mid, key) => members.find((m) => m.merchantId === mid && (m.id === key || m.subjectId === key)) || null;
+  const hasProduct = (mid, pid) => catalog.some((p) => p.merchantId === mid && p.productId === pid);
+  const validMerchants = new Set(Object.keys(merchants));
+  const addIso = (merchantId, code, entity, entityId, message) => isolation.push({ merchantId: merchantId || '', code, entity, entityId: String(entityId === undefined || entityId === null ? '' : entityId), message });
+  const addOrder = (o, code, message) => orders.push({ merchantId: o.merchantId || '', orderId: String(o.id || ''), code, message });
+  const addRebate = (r, code, message) => rebates.push({ merchantId: r.merchantId || '', rebateId: String(r.id || ''), orderId: String(r.orderId || ''), code, message });
+  /* --- 隔离检查：跨商家引用 / 孤儿记录 --- */
+  for (const m of members) if (!validMerchants.has(m.merchantId)) addIso(m.merchantId, 'ORPHAN_MEMBER', 'member', m.id, '成员归属的商家不存在');
+  for (const op of st.operators || []) {
+    if (!validMerchants.has(op.merchantId)) { addIso(op.merchantId, 'ORPHAN_OPERATOR', 'operator', op.id, '操作员归属商家不存在'); continue; }
+    if (!members.some((m) => m.merchantId === op.merchantId && m.id === op.memberId)) addIso(op.merchantId, 'ORPHAN_OPERATOR_MEMBER', 'operator', op.id, '操作员关联的企业成员不存在于本商家');
+  }
+  for (const l of st.levels || []) if (!validMerchants.has(l.merchantId)) addIso(l.merchantId, 'ORPHAN_LEVEL', 'level', l.id, '等级归属商家不存在');
+  for (const r of st.priceRules || []) {
+    if (!validMerchants.has(r.merchantId)) { addIso(r.merchantId, 'ORPHAN_PRICE_RULE', 'priceRule', r.id, '价格规则商家不存在'); continue; }
+    if (!hasProduct(r.merchantId, r.productId)) addIso(r.merchantId, 'ISOLATION_PRICE_RULE_PRODUCT', 'priceRule', r.id, '价格规则引用非本商家或不存在的商品 ' + r.productId);
+    if (r.memberId && !findM(r.merchantId, r.memberId)) addIso(r.merchantId, 'ISOLATION_PRICE_RULE_MEMBER', 'priceRule', r.id, '价格规则引用非本商家或不存在的成员 ' + r.memberId);
+    if (r.levelId && !(st.levels || []).some((l) => l.merchantId === r.merchantId && l.id === r.levelId)) addIso(r.merchantId, 'ISOLATION_PRICE_RULE_LEVEL', 'priceRule', r.id, '价格规则引用非本商家或不存在的等级 ' + r.levelId);
+  }
+  for (const r of st.rebateRules || []) {
+    if (!validMerchants.has(r.merchantId)) { addIso(r.merchantId, 'ORPHAN_REBATE_RULE', 'rebateRule', r.id, '返点规则商家不存在'); continue; }
+    if (r.memberId && !findM(r.merchantId, r.memberId)) addIso(r.merchantId, 'ISOLATION_REBATE_RULE_MEMBER', 'rebateRule', r.id, '返点规则引用非本商家或不存在的成员 ' + r.memberId);
+    if (r.levelId && !(st.levels || []).some((l) => l.merchantId === r.merchantId && l.id === r.levelId)) addIso(r.merchantId, 'ISOLATION_REBATE_RULE_LEVEL', 'rebateRule', r.id, '返点规则引用非本商家或不存在的等级 ' + r.levelId);
+  }
+  for (const r of st.referrals || []) {
+    if (!validMerchants.has(r.merchantId)) { addIso(r.merchantId, 'ORPHAN_REFERRAL', 'referral', r.id, '推荐关系商家不存在'); continue; }
+    if (!findM(r.merchantId, r.referrerMemberId)) addIso(r.merchantId, 'ISOLATION_REFERRAL_REFERRER', 'referral', r.id, '推荐关系推荐人不属于该商家或不存在 ' + r.referrerMemberId);
+    if (!findM(r.merchantId, r.referredMemberId)) addIso(r.merchantId, 'ISOLATION_REFERRAL_REFERRED', 'referral', r.id, '推荐关系被推荐人不属于该商家或不存在 ' + r.referredMemberId);
+  }
+  for (const m of Object.values(merchants)) for (const c of (m && Array.isArray(m.taxConfigs) ? m.taxConfigs : [])) {
+    if (!hasProduct(m.merchantId, c.productId)) addIso(m.merchantId, 'ISOLATION_TAX_CONFIG_PRODUCT', 'taxConfig', c.id, '商品税配引用非本商家或不存在的商品 ' + c.productId);
+  }
+  for (const b of st.settlementBatches || []) {
+    if (!validMerchants.has(b.merchantId)) { addIso(b.merchantId, 'ORPHAN_SETTLEMENT_BATCH', 'settlementBatch', b.batchId, '结算批次商家不存在'); continue; }
+    for (const id of (Array.isArray(b.rebateIds) ? b.rebateIds : [])) {
+      const rb = rebatesArr.find((x) => x.id === id);
+      if (!rb) addIso(b.merchantId, 'ORPHAN_SETTLEMENT_BATCH_REBATE', 'settlementBatch', b.batchId + ':' + id, '结算批次引用不存在的返点流水 ' + id);
+      else if (rb.merchantId !== b.merchantId) addIso(b.merchantId, 'ISOLATION_SETTLEMENT_BATCH_REBATE', 'settlementBatch', b.batchId + ':' + id, '结算批次引用其他商家的返点流水 ' + id);
+    }
+  }
+  for (const rf of st.refunds || []) {
+    if (!validMerchants.has(rf.merchantId)) { addIso(rf.merchantId, 'ORPHAN_REFUND', 'refund', rf.refundId || rf.id, '退款记录商家不存在'); continue; }
+    const o = ordersArr.find((x) => x.id === rf.orderId);
+    if (!o) addIso(rf.merchantId, 'ORPHAN_REFUND_ORDER', 'refund', rf.refundId || rf.id, '退款记录关联订单不存在 ' + rf.orderId);
+    else if (o.merchantId !== rf.merchantId) addIso(rf.merchantId, 'ISOLATION_REFUND_ORDER', 'refund', rf.refundId || rf.id, '退款记录与订单分属不同商家');
+  }
+  for (const rr of st.referralRequests || []) {
+    if (!validMerchants.has(rr.merchantId)) { addIso(rr.merchantId, 'ORPHAN_REFERRAL_REQUEST', 'referralRequest', rr.id, '推荐变更申请商家不存在'); continue; }
+    if (!findM(rr.merchantId, rr.memberId)) addIso(rr.merchantId, 'ORPHAN_REFERRAL_REQUEST_MEMBER', 'referralRequest', rr.id, '推荐变更申请成员不属于该商家或不存在 ' + rr.memberId);
+    if (rr.requestedReferrerMemberId && !findM(rr.merchantId, rr.requestedReferrerMemberId)) addIso(rr.merchantId, 'ISOLATION_REFERRAL_REQUEST_REFERRER', 'referralRequest', rr.id, '推荐变更申请的新推荐人不属于该商家或不存在 ' + rr.requestedReferrerMemberId);
+  }
+  /* --- 订单金额一致性 / 状态一致性 --- */
+  for (const o of ordersArr) {
+    if (!validMerchants.has(o.merchantId)) { addIso(o.merchantId, 'ORPHAN_ORDER', 'order', o.id, '订单归属商家不存在'); continue; }
+    if (!findM(o.merchantId, o.memberId)) addIso(o.merchantId, 'ORPHAN_ORDER_MEMBER', 'order', o.id, '订单成员不属于该商家或不存在：' + o.memberId);
+    if (o.operatorUserId && !(st.operators || []).some((op) => op.merchantId === o.merchantId && op.memberId === o.memberId && op.operatorUserId === o.operatorUserId)) addIso(o.merchantId, 'ORPHAN_ORDER_OPERATOR', 'order', o.id, '订单操作员授权记录不属于该成员/商家：' + o.operatorUserId);
+    const items = Array.isArray(o.items) ? o.items : [];
+    const sum = (fn) => items.reduce((s, x) => s + (Number(fn(x)) || 0), 0);
+    if (!isInt(o.totalGrossCents) || o.totalGrossCents < 0) addOrder(o, 'ORDER_AMOUNT_INVALID', '订单含税成交额非法');
+    if (o.totalGrossCents !== sum((x) => x.grossIncludedCents)) addOrder(o, 'ORDER_TOTAL_MISMATCH', '订单含税成交额与行合计不一致');
+    if (o.excludedTotalCents !== sum((x) => x.excludedCents)) addOrder(o, 'ORDER_EXCLUDED_MISMATCH', '订单不含税合计与行合计不一致');
+    if (o.taxCents !== sum((x) => x.taxCents)) addOrder(o, 'ORDER_TAX_MISMATCH', '订单税额与行合计不一致');
+    if (o.discountTotalCents !== sum((x) => x.discountCents)) addOrder(o, 'ORDER_DISCOUNT_MISMATCH', '订单优惠合计与行合计不一致');
+    if ((Number(o.refundedNetGrossCents) || 0) !== sum((x) => x.refundedNetGrossCents || 0)) addOrder(o, 'ORDER_REFUND_TOTAL_MISMATCH', '订单已退净额与行合计不一致');
+    if ((Number(o.reversedRebateCents) || 0) !== sum((x) => x.reversedRebateCents || 0)) addOrder(o, 'ORDER_REVERSAL_TOTAL_MISMATCH', '订单已冲正返点与行合计不一致');
+    for (const it of items) {
+      if (!hasProduct(o.merchantId, it.productId)) addIso(o.merchantId, 'ISOLATION_ORDER_PRODUCT', 'order', o.id + ':' + it.lineId, '订单行引用非本商家或不存在的商品 ' + it.productId);
+      if (!isInt(it.grossCents) || !isInt(it.discountCents) || !isInt(it.netGrossCents) || it.grossCents < 0 || it.discountCents < 0 || it.netGrossCents < 0) addOrder(o, 'ORDER_LINE_AMOUNT_INVALID', '订单行金额非法 ' + it.lineId);
+      else {
+        if (it.discountCents > it.grossCents) addOrder(o, 'ORDER_LINE_DISCOUNT_INVALID', '订单行优惠超过行原价 ' + it.lineId);
+        if (it.grossCents !== it.channelUnitPriceCents * it.qty) addOrder(o, 'ORDER_LINE_GROSS_MISMATCH', '订单行原价 ≠ 渠道单价×数量 ' + it.lineId);
+        if (it.netGrossCents !== it.grossCents - it.discountCents) addOrder(o, 'ORDER_LINE_NET_MISMATCH', '订单行净额 ≠ 原价−优惠 ' + it.lineId);
+      }
+      if (it.excludedCents + it.taxCents !== it.grossIncludedCents) addOrder(o, 'ORDER_TAX_SPLIT_MISMATCH', '订单行不含税+税额 ≠ 含税成交额 ' + it.lineId);
+      if ((Number(it.refundedNetGrossCents) || 0) > it.netGrossCents || (Number(it.refundedNetGrossCents) || 0) < 0) addOrder(o, 'ORDER_REFUND_EXCEEDS', '订单行已退净额超过净额 ' + it.lineId);
+      if ((Number(it.refundedQty) || 0) > it.qty || (Number(it.refundedQty) || 0) < 0) addOrder(o, 'ORDER_REFUND_QTY_EXCEEDS', '订单行已退数量超过数量 ' + it.lineId);
+      if ((Number(it.reversedRebateCents) || 0) > (Number(it.rebateAmountCents) || 0) || (Number(it.reversedRebateCents) || 0) < 0) addOrder(o, 'ORDER_REVERSAL_EXCEEDS', '订单行已冲正返点超过返点金额 ' + it.lineId);
+    }
+    if (PAID_ORDER_STATUSES.indexOf(o.status) >= 0) { if (!o.paidAt || !o.paymentRef) addOrder(o, 'ORDER_PAYMENT_SNAPSHOT_MISSING', '已支付订单缺少支付时间/支付流水'); }
+    else if (o.status === 'pending-payment' || o.status === 'cancelled') { if (o.paidAt || o.paymentRef) addOrder(o, 'ORDER_STATE_MISMATCH', '未支付/已取消订单不应有支付时间或支付流水'); }
+    else addOrder(o, 'ORDER_STATUS_INVALID', '未知订单状态：' + o.status);
+    const refunded = Number(o.refundedNetGrossCents) || 0;
+    const remaining = items.reduce((s, x) => s + Math.max(0, (x.netGrossCents || 0) - (x.refundedNetGrossCents || 0)), 0);
+    if (o.status === 'paid' && refunded > 0) addOrder(o, 'ORDER_STATUS_MISMATCH', '已支付订单存在退款净额但状态未更新');
+    if (o.status === 'refunded' && remaining > 0) addOrder(o, 'ORDER_STATUS_MISMATCH', '已退款订单仍有未退净额');
+    if (o.status === 'partially-refunded' && (refunded <= 0 || remaining <= 0)) addOrder(o, 'ORDER_STATUS_MISMATCH', '部分退款订单的退款/剩余净额矛盾');
+  }
+  /* --- 返点金额一致性 / 冲正完整性 --- */
+  const seenKeys = new Set();
+  for (const r of rebatesArr) {
+    if (!validMerchants.has(r.merchantId)) { addIso(r.merchantId, 'ORPHAN_REBATE', 'rebate', r.id, '返点归属商家不存在'); continue; }
+    const o = ordersArr.find((x) => x.id === r.orderId);
+    if (!o) addIso(r.merchantId, 'ORPHAN_REBATE_ORDER', 'rebate', r.id, '返点关联订单不存在 ' + r.orderId);
+    else if (o.merchantId !== r.merchantId) addIso(r.merchantId, 'ISOLATION_REBATE_ORDER', 'rebate', r.id, '返点与订单分属不同商家');
+    if (!findM(r.merchantId, r.referrerMemberId)) addIso(r.merchantId, 'ISOLATION_REBATE_REFERRER', 'rebate', r.id, '返点推荐人不属于该商家或不存在 ' + r.referrerMemberId);
+    if (r.type === 'referral-l1') {
+      if (seenKeys.has(r.idempotencyKey)) addRebate(r, 'REBATE_DUPLICATE_IDEMPOTENCY', '返点幂等键重复：' + r.idempotencyKey);
+      seenKeys.add(r.idempotencyKey);
+      if (!isInt(r.amountCents) || r.amountCents < 0) addRebate(r, 'REBATE_AMOUNT_INVALID', '返点金额非法');
+      else { const expected = Math.round((Number(r.baseCents) || 0) * (Number(r.rateBp) || 0) / 10000); if (r.amountCents !== expected) addRebate(r, 'REBATE_AMOUNT_MISMATCH', '返点金额 ' + r.amountCents + ' 与基数×比例应得 ' + expected + ' 不一致'); }
+      if (!isInt(r.reversedCents) || r.reversedCents < 0 || r.reversedCents > r.amountCents) addRebate(r, 'REBATE_REVERSED_EXCEEDS', '已冲正金额超过原返点或非法');
+      if (r.status === 'settled' && (!r.settlementBatchId || !r.settledAt)) addRebate(r, 'REBATE_SETTLEMENT_SNAPSHOT_MISSING', '已结算返点缺少结算批次/结算时间');
+      if (r.status === 'reversed' && (Number(r.reversedCents) || 0) < r.amountCents) addRebate(r, 'REBATE_STATUS_MISMATCH', '已冲正状态但冲正金额未覆盖原返点');
+    } else if (r.type === 'reversal') {
+      if (!isInt(r.amountCents) || r.amountCents >= 0) addRebate(r, 'REVERSAL_AMOUNT_INVALID', '负向冲正金额必须为负整数分');
+      if (!r.reversalOfId) addRebate(r, 'REVERSAL_ORIGIN_MISSING', '冲正记录缺少原返点 ID');
+      const orig = rebatesArr.find((x) => x.id === r.reversalOfId);
+      if (!orig) addIso(r.merchantId, 'ORPHAN_REVERSAL_ORIGIN', 'rebate', r.id, '冲正记录指向不存在的原返点 ' + r.reversalOfId);
+      else if (orig.merchantId !== r.merchantId) addIso(r.merchantId, 'ISOLATION_REVERSAL_ORIGIN', 'rebate', r.id, '冲正记录与原返点分属不同商家');
+      else if (Math.abs(r.amountCents) > orig.amountCents) addRebate(r, 'REVERSAL_EXCEEDS_ORIGINAL', '单条冲正超过原返点金额');
+    } else addRebate(r, 'REBATE_TYPE_INVALID', '未知返点类型：' + r.type);
+  }
+  for (const orig of rebatesArr) if (orig.type === 'referral-l1') {
+    const revs = rebatesArr.filter((x) => x.type === 'reversal' && x.reversalOfId === orig.id);
+    const revSum = revs.reduce((s, x) => s + Math.abs(Number(x.amountCents) || 0), 0);
+    if (revSum !== (Number(orig.reversedCents) || 0)) addRebate(orig, 'REBATE_REVERSAL_SUM_MISMATCH', '原返点已冲正 ' + orig.reversedCents + ' 与冲正记录合计 ' + revSum + ' 不一致');
+    if (revSum > orig.amountCents) addRebate(orig, 'REBATE_OVER_REVERSED', '冲正记录合计超过原返点金额');
+  }
+  return { orders, rebates, isolation };
+}
+function buildMerchantSummary(state, merchantId, anomalies) {
+  const own = (arr) => (arr || []).filter((x) => x.merchantId === merchantId);
+  const members = own(state.members); const orders = own(state.orders); const rebates = own(state.rebates);
+  const paidOrders = orders.filter((o) => PAID_ORDER_STATUSES.indexOf(o.status) >= 0);
+  const sum = (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0);
+  const memberStatusCounts = { pending: 0, active: 0, paused: 0, terminated: 0 };
+  for (const m of members) memberStatusCounts[m.status] = (memberStatusCounts[m.status] || 0) + 1;
+  const orderStatusCounts = { 'pending-payment': 0, paid: 0, cancelled: 0, 'partially-refunded': 0, refunded: 0 };
+  for (const o of orders) orderStatusCounts[o.status] = (orderStatusCounts[o.status] || 0) + 1;
+  const originals = rebates.filter((r) => r.type === 'referral-l1'); const reversals = rebates.filter((r) => r.type === 'reversal');
+  const rebateByStatus = {};
+  for (const st of ['pending-confirm', 'pending-settle', 'settled', 'reversed', 'cancelled']) { const list = originals.filter((r) => r.status === st); rebateByStatus[st] = { count: list.length, cents: sum(list, (r) => r.amountCents) }; }
+  const rebateGrossCents = sum(originals, (r) => r.amountCents);
+  const reversalCents = sum(reversals, (r) => Math.abs(r.amountCents));
+  const rebateNetCents = rebateGrossCents - reversalCents;
+  const recoveryList = reversals.filter((r) => r.recoveryReceivable);
+  const recoveryReceivableCents = sum(recoveryList, (r) => Math.abs(r.amountCents));
+  const priceSourceDistribution = { special: 0, level: 0, 'merchant-default': 0 };
+  for (const o of paidOrders) for (const it of (o.items || [])) { const key = it.priceSource === 'special' || it.priceSource === 'level' ? it.priceSource : 'merchant-default'; priceSourceDistribution[key] += 1; }
+  const batches = own(state.settlementBatches);
+  const ais = anomalies ? anomalies.isolation.filter((x) => x.merchantId === merchantId) : [];
+  const ao = anomalies ? anomalies.orders.filter((x) => x.merchantId === merchantId) : [];
+  const ar = anomalies ? anomalies.rebates.filter((x) => x.merchantId === merchantId) : [];
+  const gmvCents = sum(paidOrders, (o) => o.totalGrossCents); const excludedCents = sum(paidOrders, (o) => o.excludedTotalCents); const taxCents = sum(paidOrders, (o) => o.taxCents); const discountCents = sum(paidOrders, (o) => o.discountTotalCents); const refundedCents = sum(paidOrders, (o) => o.refundedNetGrossCents); const reversedRebateCents = sum(paidOrders, (o) => o.reversedRebateCents);
+  return {
+    members: members.length, pending: memberStatusCounts.pending, active: memberStatusCounts.active, paused: memberStatusCounts.paused, terminated: memberStatusCounts.terminated, memberStatusCounts,
+    effectiveReferralCount: own(state.referrals).filter((r) => r.status === 'active').length,
+    orders: orders.length, paidOrderCount: paidOrders.length, orderStatusCounts,
+    gmvCents, excludedCents, taxCents, discountCents, refundedCents, reversedRebateCents,
+    orderMetrics: { total: orders.length, paid: paidOrders.length, pendingPayment: orderStatusCounts['pending-payment'], cancelled: orderStatusCounts.cancelled, partiallyRefunded: orderStatusCounts['partially-refunded'], refunded: orderStatusCounts.refunded, gmvCents, excludedCents, taxCents, discountCents, refundedCents, reversedRebateCents },
+    rebates: rebates.length, pendingConfirmCents: rebates.filter((r) => r.status === 'pending-confirm').reduce((s, r) => s + r.amountCents, 0), pendingSettleCents: rebates.filter((r) => r.status === 'pending-settle').reduce((s, r) => s + r.amountCents, 0), settledCents: rebates.filter((r) => r.status === 'settled').reduce((s, r) => s + r.amountCents, 0),
+    rebateByStatus, rebateGrossCents, reversalCents, rebateNetCents, reversalCount: reversals.length, recoveryReceivableCents, recoveryReceivableCount: recoveryList.length,
+    priceSourceDistribution, priceSourceLineCount: priceSourceDistribution.special + priceSourceDistribution.level + priceSourceDistribution['merchant-default'],
+    settlementBatchCount: batches.length, settlementBatchTotalCents: sum(batches, (b) => b.totalCents),
+    anomalyOrderCount: ao.length, anomalyRebateCount: ar.length, anomalyIsolationCount: ais.length, anomalyCount: ao.length + ar.length + ais.length,
+  };
+}
 /* ============================== 查询（商家后台 / 成员中心） ============================== */
 export function getMerchantDashboard(state, merchantId, actor) {
+  ensureStateDefaults(state);
   const g = getMerchant(state, merchantId); if (g.error) return g.error;
   const guard = guardActor(state, merchantId, actor); if (guard) return guard;
   const own = (arr) => (arr || []).filter((x) => x.merchantId === merchantId).map(clone);
   const members = own(state.members); const rebates = own(state.rebates);
+  const anomalies = detectAnomalies(state);
+  const mine = (x) => x.merchantId === merchantId;
   return ok({
     merchant: clone(g.merchant), taxDefaults: clone(g.merchant.taxDefaults), defaultRebateRateBp: g.merchant.defaultRebateRateBp,
+    taxConfigs: clone(g.merchant.taxConfigs || []), settlementConfig: clone(settlementConfigOf(g.merchant)), settlementBatches: own(state.settlementBatches), referralRequests: own(state.referralRequests),
     catalog: own(state.catalog), members, pendingMembers: members.filter((m) => m.status === 'pending'), activeMembers: members.filter((m) => m.status === 'active'),
     operators: own(state.operators), levels: own(state.levels), priceRules: own(state.priceRules), rebateRules: own(state.rebateRules), referrals: own(state.referrals),
     rebates, refunds: own(state.refunds), orders: own(state.orders), audit: own(state.audit),
-    summary: { members: members.length, pending: members.filter((m) => m.status === 'pending').length, active: members.filter((m) => m.status === 'active').length, orders: own(state.orders).length, rebates: rebates.length, pendingConfirmCents: rebates.filter((r) => r.status === 'pending-confirm').reduce((s, r) => s + r.amountCents, 0), pendingSettleCents: rebates.filter((r) => r.status === 'pending-settle').reduce((s, r) => s + r.amountCents, 0), settledCents: rebates.filter((r) => r.status === 'settled').reduce((s, r) => s + r.amountCents, 0) },
+    anomalies: { orders: anomalies.orders.filter(mine).map(clone), rebates: anomalies.rebates.filter(mine).map(clone), isolation: anomalies.isolation.filter(mine).map(clone) },
+    summary: buildMerchantSummary(state, merchantId, anomalies),
   });
 }
 export function getMemberDashboard(state, merchantId, memberId, operatorUserId) {
+  ensureStateDefaults(state);
   const g = getMerchant(state, merchantId); if (g.error) return g.error;
   const member = findMember(state, merchantId, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   let operatorView = null;
@@ -940,10 +1471,12 @@ export function getMemberDashboard(state, merchantId, memberId, operatorUserId) 
     specialPrices: clone(member.specialPrices || {}), specialRebateRateBp: member.specialRebateRateBp === undefined ? null : member.specialRebateRateBp, referrerMemberId: member.referrerMemberId || null,
     operators, operatorView, channelEnabled: g.merchant.channelEnabled, merchantName: g.merchant.name,
   };
+  const catalogAt = Date.now();
   const catalog = (state.catalog || []).filter((p) => p.merchantId === merchantId).map((p) => {
     let price = null; let unavailableReason = '';
     if (member.status === 'active' && member.purchasePermission && g.merchant.channelEnabled) { const r = resolvePurchasePrice(state, merchantId, p.productId, member.id); if (r.ok) price = r.data; else unavailableReason = r.error.code; }
-    return { productId: p.productId, name: p.name, unit: p.unit || '件', retailPriceCents: p.retailPriceCents, channelUnitPriceCents: price ? price.priceCents : null, priceSource: price ? price.source : 'unavailable', priceRuleId: price ? price.ruleId : null, taxBasis: p.taxBasis || g.merchant.taxDefaults.priceBasis, unavailableReason };
+    const taxRes = resolveProductTax(state, merchantId, p.productId, catalogAt);
+    return { productId: p.productId, name: p.name, unit: p.unit || '件', retailPriceCents: p.retailPriceCents, channelUnitPriceCents: price ? price.priceCents : null, priceSource: price ? price.source : 'unavailable', priceRuleId: price ? price.ruleId : null, taxBasis: taxRes.ok ? taxRes.data.taxBasis : (p.taxBasis || g.merchant.taxDefaults.priceBasis), taxSource: taxRes.ok ? taxRes.data.source : '', unavailableReason };
   });
   const allReferrals = (state.referrals || []).filter((r) => r.merchantId === merchantId && r.referrerMemberId === member.id);
   const directIds = new Set(allReferrals.map((r) => r.referredMemberId));
@@ -959,18 +1492,192 @@ export function getMemberDashboard(state, merchantId, memberId, operatorUserId) 
   const reversalRecords = myRebates.filter((r) => r.type === 'reversal');
   const rebateSummary = { pendingConfirmCents: sumBy('pending-confirm'), pendingSettleCents: sumBy('pending-settle'), settledCents: sumBy('settled'), reversedCents: reversalRecords.reduce((s, r) => s + Math.abs(r.amountCents), 0), recoveryReceivableCents: reversalRecords.filter((r) => r.recoveryReceivable).reduce((s, r) => s + Math.abs(r.amountCents), 0), recordCount: myRebates.length };
   const myOrders = (state.orders || []).filter((o) => o.merchantId === merchantId && o.memberId === member.id).map(clone);
-  return ok({ merchantId, memberId: member.id, identity, catalog, directReferrals, referralPerformance, myRebates, rebateSummary, orders: myOrders });
+  /* 自身渠道采购业绩：仅统计本人（memberId === member.id）作为买方的订单，不混入被推荐人订单 */
+  const sum = (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0);
+  const ownPaidOrders = paidOrders.filter((o) => o.memberId === member.id);
+  const ownGmvCents = sum(ownPaidOrders, (o) => o.totalGrossCents);
+  const ownRefundedCents = sum(ownPaidOrders, (o) => o.refundedNetGrossCents);
+  const ownPerformance = {
+    scope: 'self-only', paidOrderCount: ownPaidOrders.length, orderCount: ownPaidOrders.length,
+    gmvCents: ownGmvCents, excludedCents: sum(ownPaidOrders, (o) => o.excludedTotalCents), taxCents: sum(ownPaidOrders, (o) => o.taxCents), discountCents: sum(ownPaidOrders, (o) => o.discountTotalCents),
+    refundedCents: ownRefundedCents, refundedExcludedCents: sum(ownPaidOrders, (o) => sum(o.items || [], (it) => it.refundedExcludedCents || 0)), refundedTaxCents: sum(ownPaidOrders, (o) => sum(o.items || [], (it) => it.refundedTaxCents || 0)), reversedRebateCents: sum(ownPaidOrders, (o) => o.reversedRebateCents),
+    netGmvCents: ownGmvCents - ownRefundedCents,
+    recentOrders: myOrders.slice().sort((a, b) => ((b.createdAt || 0) - (a.createdAt || 0)) || ((b.paidAt || 0) - (a.paidAt || 0))).slice(0, 5).map((o) => ({ id: o.id, status: o.status, createdAt: o.createdAt, paidAt: o.paidAt, totalGrossCents: o.totalGrossCents, excludedTotalCents: o.excludedTotalCents, taxCents: o.taxCents, discountTotalCents: o.discountTotalCents, refundedNetGrossCents: o.refundedNetGrossCents || 0, reversedRebateCents: o.reversedRebateCents || 0, items: clone(o.items || []) })),
+  };
+  const cfg = settlementConfigOf(g.merchant);
+  const current = currentActiveReferralOf(state, merchantId, member);
+  const currentReferrerMemberId = current ? current.referrerMemberId : (member.referrerMemberId || null);
+  const myRequests = (state.referralRequests || []).filter((r) => r.merchantId === merchantId && r.memberId === member.id).map(clone).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const referralCandidates = (state.members || []).filter((m) => m.merchantId === merchantId && m.status === 'active' && m.referralPermission && m.id !== member.id && m.subjectId !== member.subjectId && m.id !== currentReferrerMemberId).map((m) => ({ memberId: m.id, name: m.name }));
+  const referralChangeAllowed = Boolean(cfg.allowReferralChangeRequest && g.merchant.channelEnabled && member.status === 'active');
+  return ok({ merchantId, memberId: member.id, identity, catalog, directReferrals, referralPerformance, myRebates, rebateSummary, orders: myOrders, ownPerformance, referralRequests: myRequests, referralChangeRequestEnabled: cfg.allowReferralChangeRequest, referralChangeAllowed, currentReferrerMemberId, referralCandidates });
+}
+
+/* ============================== 平台后台（只读看板 + 启停 + 审计筛选） ============================== */
+export function getPlatformDashboard(state, actor) {
+  const guard = requirePlatform(actor); if (guard) return guard;
+  ensureStateDefaults(state);
+  const anomalies = detectAnomalies(state);
+  const list = Object.values(state.merchants || {}).map((m) => {
+    const s = buildMerchantSummary(state, m.merchantId, anomalies);
+    return {
+      merchantId: m.merchantId, name: m.name, channelEnabled: Boolean(m.channelEnabled), createdAt: m.createdAt || null, updatedAt: m.updatedAt || null, settlementConfig: clone(settlementConfigOf(m)),
+      memberCount: s.members, activeMemberCount: s.active, memberStatusCounts: s.memberStatusCounts, orderCount: s.orders, paidOrderCount: s.paidOrderCount,
+      gmvCents: s.gmvCents, excludedCents: s.excludedCents, taxCents: s.taxCents, refundedCents: s.refundedCents, discountCents: s.discountCents,
+      rebateGrossCents: s.rebateGrossCents, reversalCents: s.reversalCents, rebateNetCents: s.rebateNetCents, settledCents: s.settledCents, pendingConfirmCents: s.pendingConfirmCents, pendingSettleCents: s.pendingSettleCents, recoveryReceivableCents: s.recoveryReceivableCents,
+      anomalyOrderCount: s.anomalyOrderCount, anomalyRebateCount: s.anomalyRebateCount, anomalyIsolationCount: s.anomalyIsolationCount, anomalyCount: s.anomalyCount,
+    };
+  });
+  list.sort((a, b) => String(a.merchantId).localeCompare(String(b.merchantId)));
+  const sum = (k) => list.reduce((s, m) => s + (Number(m[k]) || 0), 0);
+  const summary = {
+    merchantCount: list.length, enabledCount: list.filter((m) => m.channelEnabled).length, disabledCount: list.filter((m) => !m.channelEnabled).length,
+    memberCount: sum('memberCount'), activeMemberCount: sum('activeMemberCount'), orderCount: sum('orderCount'), paidOrderCount: sum('paidOrderCount'),
+    gmvCents: sum('gmvCents'), excludedCents: sum('excludedCents'), taxCents: sum('taxCents'), refundedCents: sum('refundedCents'), discountCents: sum('discountCents'),
+    rebateGrossCents: sum('rebateGrossCents'), reversalCents: sum('reversalCents'), rebateNetCents: sum('rebateNetCents'), settledCents: sum('settledCents'), recoveryReceivableCents: sum('recoveryReceivableCents'),
+    anomalyOrderCount: sum('anomalyOrderCount'), anomalyRebateCount: sum('anomalyRebateCount'), isolationIssueCount: anomalies.isolation.length, anomalyCount: sum('anomalyOrderCount') + sum('anomalyRebateCount') + anomalies.isolation.length,
+  };
+  const auditActions = Array.from(new Set((state.audit || []).map((x) => x.action))).sort();
+  return ok({ platform: { role: 'platform', userId: actorLabel(actor, 'platform'), name: '平台管理员（演示）', permissions: ['merchant.channel.toggle', 'audit.read'] }, merchants: list, summary, anomalies: { orders: clone(anomalies.orders), rebates: clone(anomalies.rebates) }, isolation: { issueCount: anomalies.isolation.length, issues: clone(anomalies.isolation) }, auditCount: (state.audit || []).length, auditActions });
+}
+export function platformSetMerchantChannelEnabled(state, merchantId, enabled, actor) {
+  const guard = requirePlatform(actor); if (guard) return guard;
+  const g = getMerchant(state, merchantId); if (g.error) return g.error;
+  const next = Boolean(enabled); const prev = Boolean(g.merchant.channelEnabled); const at = Date.now();
+  if (prev === next) return ok({ merchant: clone(g.merchant), changed: false, channelEnabled: next });
+  g.merchant.channelEnabled = next; g.merchant.updatedAt = at;
+  audit(state, { actor, action: next ? 'platform.channel.enabled' : 'platform.channel.disabled', merchantId: g.merchant.merchantId, target: g.merchant.merchantId, detail: { channelEnabled: next, from: prev, by: 'platform' }, at });
+  return ok({ merchant: clone(g.merchant), changed: true, channelEnabled: next });
+}
+export function getPlatformAuditLogs(state, actor, filters = {}) {
+  const guard = requirePlatform(actor); if (guard) return guard;
+  ensureStateDefaults(state);
+  const f = filters && typeof filters === 'object' ? filters : {};
+  let logs = (state.audit || []).map((x, i) => ({ x, i }));
+  if (f.merchantId !== undefined && f.merchantId !== null && String(f.merchantId).trim() !== '') { const mid = String(f.merchantId).trim(); logs = logs.filter((e) => e.x.merchantId === mid); }
+  if (f.action !== undefined && f.action !== null && f.action !== '') { const acts = Array.isArray(f.action) ? f.action.map(String) : [String(f.action)]; logs = logs.filter((e) => acts.indexOf(e.x.action) >= 0); }
+  if (f.actor !== undefined && f.actor !== null && String(f.actor).trim() !== '') { const who = String(f.actor).trim(); logs = logs.filter((e) => e.x.actor === who); }
+  if (f.target !== undefined && f.target !== null && String(f.target).trim() !== '') { const tgt = String(f.target).trim(); logs = logs.filter((e) => String(e.x.target) === tgt); }
+  const hasFrom = f.from !== undefined && f.from !== null && f.from !== ''; const hasTo = f.to !== undefined && f.to !== null && f.to !== '';
+  if (hasFrom) { const from = Number(f.from); if (!Number.isFinite(from)) return fail('CHANNEL_INVALID_INPUT', 'from 需为有效时间戳', { field: 'from' }); logs = logs.filter((e) => e.x.at >= from); }
+  if (hasTo) { const to = Number(f.to); if (!Number.isFinite(to)) return fail('CHANNEL_INVALID_INPUT', 'to 需为有效时间戳', { field: 'to' }); logs = logs.filter((e) => e.x.at <= to); }
+  if (f.keyword !== undefined && f.keyword !== null && String(f.keyword).trim() !== '') { const kw = String(f.keyword).trim().toLowerCase(); logs = logs.filter((e) => (e.x.action + ' ' + e.x.actor + ' ' + e.x.target + ' ' + JSON.stringify(e.x.detail === undefined ? null : e.x.detail)).toLowerCase().indexOf(kw) >= 0); }
+  logs.sort((a, b) => ((b.x.at || 0) - (a.x.at || 0)) || (b.i - a.i));
+  const total = logs.length; let limit = Number(f.limit); if (!Number.isFinite(limit) || limit <= 0) limit = 200; limit = Math.min(1000, Math.floor(limit));
+  const out = logs.slice(0, limit).map((e) => clone(e.x));
+  return ok({ logs: out, total, totalAll: (state.audit || []).length, limit, filters: { merchantId: f.merchantId ? String(f.merchantId) : '', action: f.action ? f.action : '', actor: f.actor ? String(f.actor) : '', target: f.target ? String(f.target) : '', from: hasFrom ? Number(f.from) : null, to: hasTo ? Number(f.to) : null, keyword: f.keyword ? String(f.keyword) : '' } });
+}
+
+/* ============================== CSV 导出（UTF-8 BOM + RFC4180 转义 + 分→元两位） ============================== */
+export function centsToYuanText(cents) {
+  const n = Math.round(Number(cents) || 0); const neg = n < 0; const abs = Math.abs(n);
+  return (neg ? '-' : '') + Math.floor(abs / 100) + '.' + String(abs % 100).padStart(2, '0');
+}
+/** RFC4180 单元格：含逗号/双引号/换行时用双引号包裹，内部双引号翻倍 */
+export function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  const s = String(value);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+/** 自由文本防 CSV 公式注入：以 = + - @ 制表符/回车 开头的文本前置单引号（金额等数值列不走此函数） */
+export function csvText(value) {
+  const s = value === null || value === undefined ? '' : String(value);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+export function buildCsv(header, rows) { return '\uFEFF' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'; }
+function isoTime(ms) { if (ms === undefined || ms === null || ms === '' || !Number.isFinite(Number(ms))) return ''; return new Date(Number(ms)).toISOString(); }
+function exportFilename(prefix, parts, options) { return prefix + '-' + parts.join('-') + '-' + new Date(nowOf(options.now)).toISOString().slice(0, 10) + '.csv'; }
+function exportActorScope(state, merchantId, actor) {
+  const forbidden = () => ({ error: fail('CHANNEL_FORBIDDEN', '无权导出该商家的数据（仅本商家管理员或本商家成员可导出自身返点）') });
+  if (actor === undefined || actor === null || actor === '') return { error: fail('CHANNEL_FORBIDDEN', '导出必须指定操作身份（actor）') };
+  if (isPlatformActor(actor)) return { error: fail('CHANNEL_FORBIDDEN', '平台账号不能导出商家 CSV，请使用平台审计接口') };
+  const byMemberId = (key) => (state.members || []).find((m) => m.merchantId === merchantId && (m.id === key || m.subjectId === key)) || null;
+  const byOperator = (key) => {
+    const op = (state.operators || []).find((o) => o.merchantId === merchantId && o.operatorUserId === key && o.status === 'active'); if (!op) return null;
+    if (!Array.isArray(op.permissionScope) || op.permissionScope.indexOf('referral') < 0) return null; // 仅含 referral 权限的有效操作员可读取/导出本企业返点
+    return (state.members || []).find((m) => m.merchantId === merchantId && m.id === op.memberId) || null;
+  };
+  if (typeof actor === 'string') {
+    if (actor === merchantId) return { scope: 'merchant' };
+    const m = byMemberId(actor) || byOperator(actor); if (m) return { scope: 'member', memberId: m.id };
+    return forbidden();
+  }
+  if (typeof actor === 'object') {
+    if (actor.merchantId && actor.merchantId !== merchantId) return forbidden();
+    if (actor.merchantId === merchantId && !actor.memberId && !actor.memberSubjectId && !actor.operatorUserId) return { scope: 'merchant' };
+    const mid = actor.memberId || actor.memberSubjectId; if (mid) { const m = byMemberId(mid); return m ? { scope: 'member', memberId: m.id } : forbidden(); }
+    const uid = actor.operatorUserId || actor.userId; if (uid) { if (uid === merchantId) return { scope: 'merchant' }; const m = byMemberId(uid) || byOperator(uid); return m ? { scope: 'member', memberId: m.id } : forbidden(); }
+    return forbidden();
+  }
+  return forbidden();
+}
+export function exportRebatesCsv(state, merchantId, actor, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const sc = exportActorScope(state, id, actor); if (sc.error) return sc.error;
+  let list = (state.rebates || []).filter((r) => r.merchantId === id);
+  if (sc.scope === 'member') list = list.filter((r) => r.referrerMemberId === sc.memberId);
+  else if (opts.referrerMemberId) list = list.filter((r) => r.referrerMemberId === opts.referrerMemberId);
+  if (opts.status) list = list.filter((r) => r.status === opts.status);
+  if (opts.type) list = list.filter((r) => r.type === opts.type);
+  if (opts.from !== undefined && opts.from !== null && opts.from !== '') list = list.filter((r) => (Number(r.createdAt) || 0) >= Number(opts.from));
+  if (opts.to !== undefined && opts.to !== null && opts.to !== '') list = list.filter((r) => (Number(r.createdAt) || 0) <= Number(opts.to));
+  list.sort((a, b) => ((Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)) || String(a.id).localeCompare(String(b.id)));
+  const header = ['流水ID', '类型', '状态', '订单ID', '订单行ID', '推荐人ID', '被推荐人ID', '基数(元)', '比例(bp)', '金额(元)', '已冲正(元)', '结算批次', '结算周期', '结算方式', '发生时间', '确认时间', '结算时间', '冲正原流水', '退款幂等号', '应收追偿', '冲正前状态', '规则ID', '规则版本', '说明'];
+  const rows = list.map((r) => {
+    const rs = r.ruleSnapshot || {}; const ss = r.settlementSnapshot || {};
+    return [csvText(r.id), r.type || '', r.status || '', csvText(r.orderId || ''), csvText(r.orderItemId || ''), csvText(r.referrerMemberId || ''), csvText(r.referredMemberId || ''), centsToYuanText(r.baseCents), String(r.rateBp === undefined ? '' : r.rateBp), centsToYuanText(r.amountCents), centsToYuanText(r.reversedCents || 0), csvText(r.settlementBatchId || ''), csvText(ss.cycle || ''), csvText(ss.method || ''), isoTime(r.createdAt), isoTime(r.confirmedAt), isoTime(r.settledAt), csvText(r.reversalOfId || ''), csvText(r.reversalOfRefundId || ''), r.recoveryReceivable ? '是' : '否', csvText(r.originalStatusAtReversal || ''), csvText(rs.ruleId || ''), rs.ruleVersion === undefined || rs.ruleVersion === null ? '' : String(rs.ruleVersion), csvText(r.reason || '')];
+  });
+  const text = buildCsv(header, rows);
+  const filename = sc.scope === 'member' ? exportFilename('我的返点台账', [id, sc.memberId], opts) : exportFilename('返点台账', [id], opts);
+  return ok({ filename, mime: 'text/csv;charset=utf-8', bom: true, text, content: text, csv: text, rowCount: rows.length, merchantId: id, scope: sc.scope, memberId: sc.memberId || null });
+}
+export function exportTaxOrdersCsv(state, merchantId, actor, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const sc = exportActorScope(state, id, actor); if (sc.error) return sc.error;
+  if (sc.scope !== 'merchant') return fail('CHANNEL_FORBIDDEN', '订单税务快照仅商家管理员可导出（成员/操作员无权限）');
+  let orders = (state.orders || []).filter((o) => o.merchantId === id);
+  if (opts.paidOnly === true) orders = orders.filter((o) => PAID_ORDER_STATUSES.indexOf(o.status) >= 0);
+  if (opts.status) orders = orders.filter((o) => o.status === opts.status);
+  if (opts.from !== undefined && opts.from !== null && opts.from !== '') orders = orders.filter((o) => (Number(o.createdAt) || 0) >= Number(opts.from));
+  if (opts.to !== undefined && opts.to !== null && opts.to !== '') orders = orders.filter((o) => (Number(o.createdAt) || 0) <= Number(opts.to));
+  orders.sort((a, b) => ((Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)) || String(a.id).localeCompare(String(b.id)));
+  const header = ['订单ID', '订单状态', '商家ID', '成员ID', '下单主体', '企业操作员', '下单时间', '支付时间', '支付流水', '订单行ID', '商品ID', '商品名称', '数量', '零售单价(元)', '渠道单价(元)', '价格来源', '行原价(元)', '行优惠(元)', '订单优惠分摊(元)', '优惠合计(元)', '净额(元)', '税务口径', '名义税率(bp)', '实际税率(bp)', '换算率(bp)', '不含税金额(元)', '税额(元)', '含税成交额(元)', '已退数量', '已退净额(元)', '已退不含税(元)', '已退税额(元)', '已冲正返点(元)', '返点比例(bp)', '返点金额(元)', '税务来源', '税务配置ID'];
+  const rows = [];
+  for (const o of orders) for (const it of (o.items || [])) {
+    rows.push([csvText(o.id), o.status || '', csvText(o.merchantId), csvText(o.memberId || ''), csvText(o.buyerSubjectId || ''), csvText(o.operatorUserId || ''), isoTime(o.createdAt), isoTime(o.paidAt), csvText(o.paymentRef || ''), csvText(it.lineId || ''), csvText(it.productId || ''), csvText(it.name || ''), String(it.qty === undefined ? '' : it.qty), centsToYuanText(it.retailUnitPriceCents), centsToYuanText(it.channelUnitPriceCents), it.priceSource || '', centsToYuanText(it.grossCents), centsToYuanText(it.lineDiscountCents || 0), centsToYuanText(it.orderDiscountAllocCents || 0), centsToYuanText(it.discountCents), centsToYuanText(it.netGrossCents), it.taxBasis || '', String(it.nominalRateBp === undefined ? '' : it.nominalRateBp), String(it.actualRateBp === undefined ? '' : it.actualRateBp), String(it.conversionRateBp === undefined ? '' : it.conversionRateBp), centsToYuanText(it.excludedCents), centsToYuanText(it.taxCents), centsToYuanText(it.grossIncludedCents), String(it.refundedQty || 0), centsToYuanText(it.refundedNetGrossCents || 0), centsToYuanText(it.refundedExcludedCents || 0), centsToYuanText(it.refundedTaxCents || 0), centsToYuanText(it.reversedRebateCents || 0), String(it.rebateRateBp === undefined ? '' : it.rebateRateBp), centsToYuanText(it.rebateAmountCents || 0), it.taxSource || '', csvText(it.taxConfigId || '')]);
+  }
+  const text = buildCsv(header, rows);
+  return ok({ filename: exportFilename('订单税务快照', [id], opts), mime: 'text/csv;charset=utf-8', bom: true, text, content: text, csv: text, rowCount: rows.length, merchantId: id, scope: sc.scope });
+}
+export function exportAuditCsv(state, merchantId, actor, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
+  const sc = exportActorScope(state, id, actor); if (sc.error) return sc.error;
+  if (sc.scope !== 'merchant') return fail('CHANNEL_FORBIDDEN', '审计日志仅商家管理员可导出（成员/操作员无权限）');
+  let list = (state.audit || []).filter((x) => x.merchantId === id);
+  if (opts.action) { const acts = Array.isArray(opts.action) ? opts.action.map(String) : [String(opts.action)]; list = list.filter((x) => acts.indexOf(x.action) >= 0); }
+  if (opts.actor) list = list.filter((x) => x.actor === String(opts.actor));
+  if (opts.target) list = list.filter((x) => String(x.target) === String(opts.target));
+  if (opts.from !== undefined && opts.from !== null && opts.from !== '') list = list.filter((x) => (Number(x.at) || 0) >= Number(opts.from));
+  if (opts.to !== undefined && opts.to !== null && opts.to !== '') list = list.filter((x) => (Number(x.at) || 0) <= Number(opts.to));
+  const header = ['序号', '时间', '操作人', '动作', '商家ID', '对象', '详情'];
+  const rows = list.map((x, i) => [String(i + 1), isoTime(x.at), csvText(x.actor), csvText(x.action), x.merchantId || '', csvText(x.target), csvText(JSON.stringify(x.detail === undefined ? null : x.detail))]);
+  const text = buildCsv(header, rows);
+  return ok({ filename: exportFilename('审计日志', [id], opts), mime: 'text/csv;charset=utf-8', bom: true, text, content: text, csv: text, rowCount: rows.length, merchantId: id, scope: sc.scope });
 }
 
 export const channelEngine = {
-  CHANNEL_STATE_VERSION, CHANNEL_STATE_KEY, PRICE_SOURCE_LABEL, REBATE_SOURCE_LABEL, REBATE_STATUS_LABEL,
-  createChannelSeedState, normalizePermissions, actorLabel,
-  configureMerchant, setChannelEnabled, createLevel, editLevel, setLevelStatus, assignMemberLevel,
+  CHANNEL_STATE_VERSION, CHANNEL_STATE_KEY, PRICE_SOURCE_LABEL, REBATE_SOURCE_LABEL, REBATE_STATUS_LABEL, PLATFORM_ACTOR_ID, SETTLEMENT_CYCLES, SETTLEMENT_METHODS, REFERRAL_REQUEST_STATUS_LABEL, TAX_SOURCE_LABEL,
+  createChannelSeedState, normalizePermissions, actorLabel, defaultSettlementConfig, settlementConfigOf, ensureStateDefaults, isPlatformActor,
+  configureMerchant, setChannelEnabled, configureSettlement, createLevel, editLevel, setLevelStatus, assignMemberLevel,
   setPriceRule, setRebateRule, setMemberSpecialPrice, setMemberSpecialRebateRate,
   applyMember, reviewApplication, setMemberStatus, updateMemberPermissions,
-  bindReferral, terminateReferral, rebindReferral, grantOperator, revokeOperator,
-  resolvePurchasePrice, resolveRebateRate, computeLineTax, allocateOrderDiscount,
+  bindReferral, terminateReferral, rebindReferral, requestReferralChange, reviewReferralRequest, grantOperator, revokeOperator,
+  setProductTaxConfig, clearProductTaxConfig, resolveProductTax, resolvePurchasePrice, resolveRebateRate, computeLineTax, allocateOrderDiscount,
   createChannelOrder, payOrder, cancelOrder, confirmRebate, settleRebate, settleRebates, refundOrder,
-  getMerchantDashboard, getMemberDashboard,
+  detectAnomalies, getMerchantDashboard, getMemberDashboard, getPlatformDashboard, platformSetMerchantChannelEnabled, getPlatformAuditLogs,
+  exportRebatesCsv, exportTaxOrdersCsv, exportAuditCsv, csvCell, csvText, centsToYuanText, buildCsv,
 };
 export default channelEngine;
