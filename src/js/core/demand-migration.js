@@ -27,6 +27,7 @@ export function normalizeProposal(input, index) {
       : (legacyAccepted ? PROPOSAL_STATUS.accepted : PROPOSAL_STATUS.rejected);
   }
   return {
+    ...input,
     id: String(input.id || 'P' + (index + 1)),
     at: Number(input.at || input.createdAt) || 0,
     by: String(input.by || ''),
@@ -37,7 +38,28 @@ export function normalizeProposal(input, index) {
     // 被拒原因（需求方可选填；页面「我的提案历史」里显示在被拒方案下方）
     reason: String(input.reason || '').slice(0, 60),
     status,
+    // task-75：企业需求认领响应随提案保存（旧提案无这些字段 → 默认空，不影响旧逻辑）
+    qualityResponses: normalizeQualityResponses(input.qualityResponses),
+    taxIncluded: typeof input.taxIncluded === 'boolean' ? input.taxIncluded : null,
+    warranty: String(input.warranty || '').slice(0, 30),
+    costCents: input.costCents === undefined || input.costCents === null || input.costCents === '' || !Number.isFinite(Number(input.costCents)) ? null : Math.trunc(Number(input.costCents)),
   };
+}
+
+/** 逐项质量响应归一（paramIndex 对应需求 parameters 下标） */
+export function normalizeQualityResponses(list) {
+  return (Array.isArray(list) ? list : []).map((raw, index) => {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const idx = Number(r.paramIndex !== undefined ? r.paramIndex : r.index);
+    const status = r.status === 'meet' || r.status === 'deviate' ? r.status : '';
+    return {
+      paramIndex: Number.isInteger(idx) ? idx : index,
+      name: String(r.name || '').slice(0, 40),
+      direction: String(r.direction || '').slice(0, 10),
+      hardness: r.hardness === 'hard' ? 'hard' : (r.hardness === 'reference' ? 'reference' : ''),
+      status, note: String(r.note || '').trim().slice(0, 100),
+    };
+  }).filter((item) => item.status || item.name);
 }
 
 /**
@@ -55,6 +77,7 @@ export function normalizeClaim(input, index) {
     ? String(claim.status)
     : CLAIM_STATUS.active;
   return {
+    ...claim,
     id: String(claim.id || 'C' + (index + 1)),
     supplierId: String(claim.supplierId || ''),
     supplierName: String(claim.supplierName || ''),
@@ -64,6 +87,11 @@ export function normalizeClaim(input, index) {
     // 双计数显式落库（页面要显示「已用 2/3」），同时保证不少于实际条数
     proposalsUsed: Math.max(Number(claim.proposalsUsed) || 0, proposals.length),
     rejectionsUsed: Math.max(Number(claim.rejectionsUsed) || 0, rejected),
+    qualityResponses: normalizeQualityResponses(claim.qualityResponses),
+    quote: claim.quote && typeof claim.quote === 'object' ? claim.quote : null,
+    deliveryDays: Number.isFinite(Number(claim.deliveryDays)) ? Math.trunc(Number(claim.deliveryDays)) : null,
+    allHardMet: typeof claim.allHardMet === 'boolean' ? claim.allHardMet : null,
+    deviations: Array.isArray(claim.deviations) ? claim.deviations.map(String) : [],
   };
 }
 
@@ -108,10 +136,14 @@ export function migrateDemand(raw) {
   if (!Array.isArray(source.claims)) migrated = true;
 
   const demand = { ...source, claims };
+  // task-75 Q12-B：旧数据（无 demandType / requesterIdentity）全部归为个人需求；旧需求字段/认领/提案/时间线原样保留
+  if (!source.demandType) { demand.demandType = 'personal'; migrated = true; }
+  if (!source.requesterIdentity) { demand.requesterIdentity = source.demandType === 'enterprise' ? 'enterprise' : 'personal'; migrated = true; }
+  // 新企业需求草稿/旧数据缺失 enterpriseDemand 时保持 undefined/原样；详情按 personal 渲染不报错
   // 写回时只写新结构：旧字段一律丢弃（数据已并入 claims，不会丢）
   delete demand.claim;
   delete demand.proposals;
   return { demand, migrated };
 }
 
-export default { normalizeProposal, normalizeClaim, migrateDemand };
+export default { normalizeProposal, normalizeClaim, normalizeQualityResponses, migrateDemand };

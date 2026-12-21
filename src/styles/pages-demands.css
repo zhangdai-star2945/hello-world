@@ -610,3 +610,62 @@
 .pl-merchant-card { margin-top: var(--space-2); border: 1px solid var(--color-border); }
 .pl-row-actions { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px dashed var(--color-border); }
 .draft-card { border-left: 3px solid #fa8c16; }
+
+/* ===== task-75 企业专业需求 / 身份 ===== */
+.identity-banner { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:12px 16px; margin-bottom:12px; }
+.identity-banner__label { font-weight:700; }
+.identity-banner__hint { flex:1 1 320px; color:#6b7280; font-size:13px; }
+.identity-banner__actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.demand-card__badges { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.demand-filters { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 4px; }
+.demand-card--enterprise { border-left:4px solid #1d4ed8; }
+.ent-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:10px 14px; }
+.ent-section { margin-top:12px; padding:12px 14px; box-shadow:none; border:1px solid #e5e7eb; }
+.ent-checks { display:flex; flex-wrap:wrap; gap:8px 16px; margin:8px 0; }
+.ent-check { display:inline-flex; align-items:center; gap:6px; font-size:13px; margin:4px 10px 4px 0; }
+.ent-params-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; }
+.ent-param-row { display:grid; grid-template-columns:1.1fr 92px 1.2fr .7fr 1.1fr 100px auto; gap:6px; align-items:center; margin:6px 0; }
+.ent-param-row .input { min-width:0; padding:6px 8px; }
+.ent-param-range { display:flex; align-items:center; gap:4px; }
+.ent-param-range .input { width:50%; }
+.ent-response-row { display:grid; grid-template-columns:1.2fr 170px 1fr; gap:8px; align-items:center; margin:8px 0; padding:8px; border:1px solid #e5e7eb; border-radius:8px; }
+.ent-response-row__spec { font-size:13px; }
+.ent-table-wrap { overflow-x:auto; margin:8px 0; }
+.ent-param-table { width:100%; border-collapse:collapse; font-size:13px; }
+.ent-param-table th, .ent-param-table td { border:1px solid #e5e7eb; padding:6px 8px; text-align:left; }
+.ent-param-table th { background:#f3f4f6; }
+.ent-doc-section { margin-top:12px; padding-top:8px; border-top:1px dashed #e5e7eb; }
+.ent-attachments { display:flex; flex-direction:column; gap:4px; margin:6px 0; }
+.ent-attach-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:4px 0; }
+.ent-attach-name { font-weight:600; word-break:break-all; }
+.ent-attach-msg--error { color:#b91c1c; font-weight:600; }
+.ent-attach-row .input { min-width:180px; flex:1 1 180px; }
+.demand-card__nudge { background:#fff7ed; border-left:3px solid #f59e0b; padding:6px 10px; margin:6px 0; font-size:13px; }
+@media (max-width: 760px) { .ent-param-row, .ent-response-row { grid-template-columns:1fr; } }
+
+.ent-response-form .demand-form__row { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:start; }
+.ent-response-form .demand-form__row .field { width:auto; min-width:0; }
+.ent-response-form .ent-response-row { grid-template-columns:1.05fr 190px 1fr; }
+@media (max-width: 760px) { .ent-response-form .demand-form__row { grid-template-columns:1fr; } }
+
+/* ===== task-77 UX：需求发布页手工表单优先 · AI 导入默认折叠 · 身份一行紧凑条 ===== */
+.demand-ai__panel[hidden] { display: none; }
+.demand-ai--folded { padding: 0; overflow: hidden; }
+.demand-ai__entry { width: 100%; display: flex; align-items: center; gap: 8px 10px; padding: 10px 14px; background: #fff; border: 0; cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.demand-ai__entry:hover { background: #f9fafb; }
+.demand-ai__entry:focus-visible { outline: 2px solid var(--color-brand-600, #d93a2b); outline-offset: -2px; }
+.demand-ai__entry-title { font-weight: var(--weight-semibold, 600); font-size: var(--font-size-14, 14px); color: #374151; white-space: nowrap; }
+.demand-ai__entry-desc { flex: 1 1 auto; min-width: 0; color: var(--color-ink-500, #6b7280); font-size: var(--font-size-12, 12px); }
+.demand-ai__entry-arrow { color: var(--color-brand-600, #d93a2b); font-size: var(--font-size-12, 12px); font-weight: 600; white-space: nowrap; }
+.demand-ai:not(.demand-ai--folded) .demand-ai__head { margin-bottom: var(--space-1, 4px); }
+.identity-banner--compact { padding: 6px 12px; margin-bottom: 8px; gap: 6px 10px; flex-wrap: nowrap; font-size: 13px; line-height: 1.4; overflow: hidden; }
+.identity-banner--compact .identity-banner__label { font-weight: 600; white-space: nowrap; }
+.identity-banner--compact .identity-banner__hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.identity-banner--compact .identity-banner__actions { flex-wrap: nowrap; gap: 6px; }
+.identity-banner--compact .identity-banner__actions .btn { padding: 3px 8px; font-size: 12px; min-height: 0; line-height: 1.4; white-space: nowrap; }
+@media (max-width: 760px) {
+  .identity-banner--compact { flex-wrap: wrap; }
+  .identity-banner--compact .identity-banner__hint { flex-basis: 100%; white-space: normal; overflow: visible; }
+  .identity-banner--compact .identity-banner__actions { flex-wrap: wrap; }
+  .demand-ai__entry { flex-wrap: wrap; }
+}

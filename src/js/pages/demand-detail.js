@@ -9,7 +9,7 @@
  * 事件一律在页面根委托一次；数据全部走 bounty-api / bounty-product-api。
  */
 
-import { h, qs, clear } from '../core/dom.js';
+import { h, qs, qsa, clear } from '../core/dom.js';
 import api from '../api/mock-api.js';
 import bountyApi from '../api/bounty-api.js';
 import bountyProductApi from '../api/bounty-product-api.js';
@@ -22,6 +22,11 @@ import productPanel from '../components/demand-product-panel.js';
 import { formatCents } from '../core/money.js';
 import { formatDate } from './demands.js';
 import { classifyCategory, getDemandMeta, getReferencePrice } from '../api/governance-api.js';
+import identityApi from '../api/identity-api.js';
+import {
+  CERT_OPTIONS, HARDNESS, INVOICE_TYPES, PARAM_DIRECTIONS, SETTLEMENT_METHODS, STANDARD_TYPES, TAX_RATES, TEST_METHODS,
+  labelOf, normalizeEnterpriseDemand,
+} from '../utils/enterprise-demand.js';
 import {
   CLAIM_STATUS_LABEL,
   DEMAND_LIMITS,
@@ -62,6 +67,122 @@ const valueOf = (root, field) => {
   const node = qs('[data-field="' + field + '"]', root);
   return node ? String(node.value || '') : '';
 };
+
+/** 时间戳/日期 → 本地可读文本（企业采购文件展示用） */
+function fmtTs(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const d = new Date(n);
+  const p = (x) => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function directionText(p) {
+  const dir = labelOf(PARAM_DIRECTIONS, p.direction);
+  return p.direction === 'range' ? (p.min + '~' + p.max) : String(p.threshold === null || p.threshold === undefined ? '—' : p.threshold);
+}
+const fmtSize = (size) => { const n = Number(size) || 0; return n < 1024 ? n + ' B' : (n < 1024 * 1024 ? (Math.round(n / 1024 * 10) / 10) + ' KB' : (Math.round(n / (1024 * 1024) * 10) / 10) + ' MB'); };
+
+/** 企业专业采购文件视图（A–F + 参数表 + 附件本地下载/预览） */
+function renderEnterpriseDoc(item) {
+  const edm = normalizeEnterpriseDemand(item.enterpriseDemand || {});
+  const b = edm.buyer; const q = edm.quality; const ins = edm.inspection; const del = edm.delivery; const com = edm.commercial;
+  const kv = (label, value) => h('p', { class: 'demand-card__meta' }, label + '：' + (value === null || value === undefined || value === '' ? '—' : value));
+  const buyerSec = h('section', { class: 'ent-doc-section', 'data-role': 'ent-doc-buyer' },
+    h('h3', { class: 'demand-review__subtitle' }, 'A 采购主体与合规'),
+    kv('采购企业', b.enterpriseName + (item.enterpriseCertified !== false ? '（已认证企业 · 演示）' : '')),
+    kv('统一社会信用代码', b.creditCode), kv('采购联系人', b.contactName + ' · ' + b.contactPhone), kv('收货地区/地址', b.region || del.region),
+    kv('发票类型', b.invoiceType), kv('税率', b.taxRate === '其他' ? '其他（' + (b.taxRateNote || '未说明') + '）' : b.taxRate),
+    b.taxNo ? kv('开票税号', b.taxNo) : null, b.bankInfo ? kv('开户信息', b.bankInfo) : null);
+  const paramRows = (q.parameters || []).map((p, index) => h('tr', { 'data-role': 'ent-param-row', 'data-param-index': String(index), 'data-hardness': p.hardness || '' },
+    h('td', null, p.name || '—'), h('td', null, labelOf(PARAM_DIRECTIONS, p.direction) || '—'), h('td', null, directionText(p)), h('td', null, p.unit || '—'), h('td', null, p.method || '—'),
+    h('td', null, h('span', { class: 'tag tag--' + (p.hardness === 'hard' ? 'warning' : 'muted'), 'data-role': 'ent-param-hardness' }, labelOf(HARDNESS, p.hardness) || '—'))));
+  const qualitySec = h('section', { class: 'ent-doc-section', 'data-role': 'ent-doc-quality' },
+    h('h3', { class: 'demand-review__subtitle' }, 'B 物料与质量标准'),
+    kv('物料牌号/型号/等级', [q.gradeNo, q.modelNo, q.materialLevel].filter(Boolean).join(' / ') || '—'),
+    h('p', { class: 'demand-card__meta', 'data-role': 'ent-doc-standard' }, '执行标准：' + labelOf(STANDARD_TYPES, q.standardType) + ' ' + (q.standardNo || '—')),
+    q.acceptanceNote ? kv('验收依据/封样要求', q.acceptanceNote) : null,
+    h('div', { class: 'ent-table-wrap' }, h('table', { class: 'ent-param-table', 'data-role': 'ent-param-table' },
+      h('thead', null, h('tr', null, h('th', null, '参数名'), h('th', null, '判定'), h('th', null, '阈值'), h('th', null, '单位'), h('th', null, '检测方法'), h('th', null, '硬性/参考'))), h('tbody', null, ...paramRows))),
+    q.appearanceNote ? kv('外观/补充说明', q.appearanceNote) : null);
+  const inspectionSec = h('section', { class: 'ent-doc-section', 'data-role': 'ent-doc-inspection' },
+    h('h3', { class: 'demand-review__subtitle' }, 'C 检测与认证'),
+    kv('检测报告/验收方式', (ins.methods || []).map((m) => labelOf(TEST_METHODS, m) + (m === 'other' && ins.otherNote ? '（' + ins.otherNote + '）' : '')).join('、') || '—'),
+    ins.testItemsNote ? kv('检测项目/频次要求', ins.testItemsNote) : null,
+    kv('体系/行业认证要求', (ins.certifications || []).length ? ins.certifications.map((c) => labelOf(CERT_OPTIONS, c)).join('、') : '未要求'),
+    ins.certNote ? kv('认证/检测说明', ins.certNote) : null,
+    h('p', { class: 'demand-page__hint' }, '说明：以上为采购方填写的检测/认证要求，不代表供应商已取得检测报告或证书；真实证书/检测须在履约时核验。'));
+  const deliverySec = h('section', { class: 'ent-doc-section', 'data-role': 'ent-doc-delivery' },
+    h('h3', { class: 'demand-review__subtitle' }, 'D 交付与包装'),
+    kv('期望交期', del.expectedDate), kv('交付地区', del.region || b.region), kv('包装规格', del.packaging),
+    del.firstOrderQty !== null ? kv('首单数量', del.firstOrderQty + ' ' + item.targetUnit) : null,
+    del.monthlyQty !== null ? kv('月需求量', del.monthlyQty + ' ' + item.targetUnit) : null, del.yearlyQty !== null ? kv('年需求量', del.yearlyQty + ' ' + item.targetUnit) : null,
+    del.batchPlan ? kv('分批交付计划', del.batchPlan) : null, del.transportNote ? kv('运输/温控要求', del.transportNote) : null, del.capacityNote ? kv('产能/供应稳定性说明', del.capacityNote) : null);
+  const commercialSec = h('section', { class: 'ent-doc-section', 'data-role': 'ent-doc-commercial' },
+    h('h3', { class: 'demand-review__subtitle' }, 'E 商务与结算'),
+    kv('预算（元/' + item.targetUnit + '）', formatCents(item.targetPriceCents) + ' · ' + (com.priceTaxIncluded === true ? '含税' : com.priceTaxIncluded === false ? '不含税' : '未填口径')),
+    kv('发票类型', com.invoiceType || b.invoiceType), kv('税率', com.taxRate || b.taxRate),
+    kv('结算方式', labelOf(SETTLEMENT_METHODS, com.settlementMethod) + (com.settlementNote ? '（' + com.settlementNote + '）' : '')),
+    kv('报价截止时间', fmtTs(com.quoteDeadline)), com.quoteValidDays !== null ? kv('报价有效期', com.quoteValidDays + ' 天') : null,
+    com.warranty ? kv('质保期', com.warranty) : null, com.qualityBreachNote ? kv('质量违约/退换货要求', com.qualityBreachNote) : null,
+    com.sampleNote ? kv('样品/封样要求', com.sampleNote) : null, com.longTermDays !== null ? kv('长期协议期限', com.longTermDays + ' 天（演示，成交生成治理元数据）') : null,
+    com.auditEsgNote ? kv('验厂/保密/ESG 要求', com.auditEsgNote) : null);
+  const attRows = (edm.attachments || []).map((a) => h('div', { class: 'ent-attach-row', 'data-role': 'ent-attachment', 'data-file-name': a.name },
+    h('span', { class: 'tag tag--info' }, (a.name || '').split('.').pop().toUpperCase()),
+    h('span', { class: 'ent-attach-name' }, a.name), h('span', { class: 'demand-card__meta' }, fmtSize(a.size) + (a.note ? ' · ' + a.note : '')),
+    a.dataUrl ? h('a', { class: 'btn btn--sm btn--secondary', href: a.dataUrl, download: a.name, 'data-action': 'download-attachment' }, '本地下载') : null,
+    a.dataUrl ? h('a', { class: 'btn btn--sm btn--ghost', href: a.dataUrl, target: '_blank', rel: 'noopener', 'data-action': 'preview-attachment' }, '本地预览/打开') : null));
+  const attachmentSec = h('section', { class: 'ent-doc-section', 'data-role': 'ent-doc-attachments' },
+    h('h3', { class: 'demand-review__subtitle' }, 'F 技术附件（本地演示，≤3×1MB，不上传后端）'),
+    attRows.length ? h('div', { class: 'ent-attachments' }, ...attRows) : h('p', { class: 'demand-page__hint', 'data-role': 'ent-no-attachments' }, '采购方未上传技术附件。'),
+    edm.attachmentNotes ? h('p', { class: 'demand-card__meta', 'data-role': 'ent-attachment-notes' }, '附件说明：' + edm.attachmentNotes) : null);
+  return h('div', { class: 'ent-doc', 'data-role': 'enterprise-demand-doc' }, buyerSec, qualitySec, inspectionSec, deliverySec, commercialSec, attachmentSec);
+}
+
+/** 企业需求认领/再次响应表单：逐项硬性参数（达标/偏离+说明）+ 报价 + 交期 + 备注 */
+function renderEnterpriseResponseForm(item, options = {}) {
+  const mode = options.mode === 'propose' ? 'propose' : 'claim';
+  const edm = normalizeEnterpriseDemand(item.enterpriseDemand || {});
+  const prev = mode === 'propose' && item.myClaim ? ((item.myClaim.proposals || [])[(item.myClaim.proposals || []).length - 1] || null) : null;
+  const prevResp = prev && Array.isArray(prev.qualityResponses) ? prev.qualityResponses : [];
+  const params = edm.quality.parameters || [];
+  const rows = [];
+  params.forEach((p, index) => {
+    if (p.hardness !== 'hard') return;
+    const old = prevResp.find((r) => Number(r.paramIndex) === index) || null;
+    rows.push(h('div', { class: 'ent-response-row', 'data-param-index': String(index), 'data-role': 'ent-response-row' },
+      h('div', { class: 'ent-response-row__spec' }, h('strong', null, p.name), ' ｜ ' + labelOf(PARAM_DIRECTIONS, p.direction) + ' ' + directionText(p) + ' ' + p.unit + (p.method ? ' ｜ 方法：' + p.method : '') + ' ｜ 硬性'),
+      h('select', { class: 'input', 'data-response-status': String(index) }, h('option', { value: '', selected: !old ? 'selected' : null }, '请选择响应（必填）'), h('option', { value: 'meet', selected: old && old.status === 'meet' ? 'selected' : null }, '达标'), h('option', { value: 'deviate', selected: old && old.status === 'deviate' ? 'selected' : null }, '偏离')),
+      h('input', { class: 'input', type: 'text', 'data-response-note': String(index), maxlength: '100', placeholder: '偏离说明/替代值/原因（偏离必填，≤100 字/项；达标可留空）', value: old && old.note ? old.note : '' })));
+  });
+  const cls = classifyCategory(item.categoryId);
+  const form = h('div', { class: 'demand-proposal-form ent-response-form', 'data-role': 'enterprise-response-form', 'data-mode': mode },
+    h('h4', { class: 'demand-review__subtitle' }, mode === 'claim' ? '企业认领响应（逐项硬性参数 + 报价 + 交期）' : '再次提交企业响应方案'),
+    h('p', { class: 'demand-page__hint' }, '仅已认证且具备供货资质的企业可提交；对下列每条硬性参数响应「达标 / 偏离」，偏离必须说明替代值/原因（≤100 字/项）；报价为元/' + item.targetUnit + '，交期 1–365 天。参考参数无需响应。'),
+    ...rows,
+    h('div', { class: 'demand-form__row' },
+      h('label', { class: 'field' }, h('span', { class: 'field__label' }, '报价（元 / ' + item.targetUnit + '，' + (edm.commercial.priceTaxIncluded === true ? '含税' : edm.commercial.priceTaxIncluded === false ? '不含税' : '口径以需求方设置') + '）*'), h('input', { class: 'input', type: 'number', min: '0.01', step: '0.01', 'data-field': 'ent-claim-price', placeholder: '例如 28.00' })),
+      h('label', { class: 'field' }, h('span', { class: 'field__label' }, '交期（天，1–365）*'), h('input', { class: 'input', type: 'number', min: '1', max: '365', step: '1', 'data-field': 'ent-claim-days', placeholder: '例如 10' }))),
+    h('div', { class: 'demand-form__row' },
+      h('label', { class: 'field' }, h('span', { class: 'field__label' }, '质保/备注/方案说明（选填，≤100 字）'), h('input', { class: 'input', type: 'text', maxlength: '100', 'data-field': 'ent-claim-note', placeholder: '质保、包装、供货方案等简述' })),
+      h('label', { class: 'field' }, h('span', { class: 'field__label' }, '质保期（选填，≤30 字）'), h('input', { class: 'input', type: 'text', maxlength: '30', 'data-field': 'ent-claim-warranty', placeholder: '例如 12 个月' }))),
+    cls.essential ? h('label', { class: 'field' }, h('span', { class: 'field__label' }, '成本单价（元 / ' + item.targetUnit + '）· 必需品公开成本必填（治理规则）'), h('input', { class: 'input', type: 'number', min: '0', step: '0.01', 'data-field': 'ent-claim-cost', placeholder: '生活必需品需公开成本单价' })) : null,
+    h('div', { class: 'demand-form__actions' },
+      h('button', { type: 'button', class: 'btn btn--md btn--primary', 'data-action': mode === 'claim' ? 'enterprise-claim' : 'enterprise-propose' }, mode === 'claim' ? '认领并提交响应报价' : '提交响应方案')));
+  return form;
+}
+
+function readEnterpriseResponsePayload(form, item) {
+  const responses = [];
+  qsa('[data-response-status]', form).forEach((sel) => {
+    const idx = Number(sel.dataset.responseStatus);
+    const note = qs('[data-response-note="' + idx + '"]', form);
+    responses.push({ paramIndex: idx, status: sel.value, note: note ? String(note.value || '').trim() : '' });
+  });
+  const payload = { qualityResponses: responses, priceCents: yuanToCents(valueOf(form, 'ent-claim-price')), qty: item.targetQty, deliveryDays: Number(valueOf(form, 'ent-claim-days')), note: valueOf(form, 'ent-claim-note'), warranty: valueOf(form, 'ent-claim-warranty') };
+  const cost = valueOf(form, 'ent-claim-cost');
+  if (cost !== '') payload.costCents = yuanToCents(cost);
+  return payload;
+}
 
 export function render() {
   return h(
@@ -121,6 +242,7 @@ export function mount(el, params = {}) {
     const item = state.demand;
     clear(body);
     body.appendChild(h('h2', { class: 'demand-card__title', 'data-role': 'demand-title' }, item.title));
+    body.appendChild(h('span', { class: 'tag tag--' + (item.demandType === 'enterprise' ? 'info' : 'muted'), 'data-role': 'demand-type-badge' }, item.demandType === 'enterprise' ? '企业采购' : '个人需求'));
     body.appendChild(h('span', {
       class: 'tag tag--' + (item.expired ? 'muted' : item.status === DEMAND_STATUS.agreed || item.status === DEMAND_STATUS.listed ? 'success' : 'info'),
       'data-role': 'demand-status',
@@ -134,6 +256,7 @@ export function mount(el, params = {}) {
       '分类：' + (item.categoryName || item.categoryId) + ' · 有效期至 ' + formatDate(item.expiresAt)
       + (item.requesterName ? ' · 发起方 ' + item.requesterName : '')));
     body.appendChild(governanceHint(item));
+    if (item.demandType === 'enterprise' && item.enterpriseDemand) body.appendChild(renderEnterpriseDoc(item));
     body.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'demand-claim-summary' },
       item.claimCount ? '已有 ' + item.claimCount + ' 家企业认领 / 投标' : '还没有企业认领'));
 
@@ -146,7 +269,7 @@ export function mount(el, params = {}) {
     }
 
     const actions = h('div', { class: 'demand-card__actions' });
-    if (item.canClaim) {
+    if (item.canClaim && item.demandType !== 'enterprise') {
       actions.appendChild(h('button', { type: 'button', class: 'btn btn--primary', 'data-action': 'claim', 'data-id': item.id }, '认领这个需求'));
     }
     if (item.canCancel) {
@@ -215,6 +338,24 @@ export function mount(el, params = {}) {
         expanded: state.expanded,
         canUpdate: item.canUpdate,
       }));
+      return;
+    }
+    if (item.demandType === 'enterprise') {
+      if (item.subject !== SUBJECTS.supply) {
+        bidsBody.appendChild(proposals.renderObserver({ subject: item.subject, claimCount: item.claimCount }));
+        bidsBody.appendChild(h('p', { class: 'demand-page__hint', 'data-role': 'ent-claim-role-hint' }, '企业采购需求仅已认证、具备供货资质的企业供货方可认领并逐项响应硬性质量参数。当前身份不可认领；个人身份不可认领，请切换为已认证企业供货方。'));
+        return;
+      }
+      if (item.myClaim) bidsBody.appendChild(proposals.renderMyClaim({ demand: item, claim: item.myClaim, canPropose: false }));
+      if (item.certCheck && item.certCheck.ok === false) {
+        bidsBody.appendChild(h('p', { class: 'demand-card__nudge', 'data-role': 'ent-cert-missing' },
+          '⚠ 需求方要求认证：' + item.certCheck.required.map((c) => labelOf(CERT_OPTIONS, c)).join('、') + '；当前企业档案未具备：' + item.certCheck.missing.map((c) => labelOf(CERT_OPTIONS, c)).join('、') + '（演示按企业认证档案声明校验，提交将被拒绝）'));
+      }
+      if (!item.myClaim && item.canClaim) bidsBody.appendChild(renderEnterpriseResponseForm(item, { mode: 'claim' }));
+      else if (item.myClaim && item.canPropose) bidsBody.appendChild(renderEnterpriseResponseForm(item, { mode: 'propose' }));
+      else if (item.myClaim && item.myClaim.status === 'active' && !item.canPropose) {
+        bidsBody.appendChild(h('p', { class: 'demand-page__hint', 'data-role': 'ent-response-blocked' }, '已有待处理方案或提案/拒绝机会已用完，暂不能提交新响应；可等待需求方处理。'));
+      }
       return;
     }
     if (item.subject === SUBJECTS.supply) {
@@ -352,6 +493,19 @@ export function mount(el, params = {}) {
       if (disposed) return;
       if (!result.ok) return toast.error(result.error.message);
       toast.success('认领成功，可提交方案（多家竞争，需求方择优）');
+      return load();
+    }
+    const entResponseBtn = target.closest('[data-action="enterprise-claim"], [data-action="enterprise-propose"]');
+    if (entResponseBtn) {
+      const form = entResponseBtn.closest('[data-role="enterprise-response-form"]');
+      if (!form) return;
+      const payload = readEnterpriseResponsePayload(form, state.demand);
+      if (!Number.isFinite(payload.priceCents) || payload.priceCents <= 0) { toast.error('请填写正确的报价（元/单位，最多两位小数）'); return; }
+      const isClaim = entResponseBtn.dataset.action === 'enterprise-claim';
+      const result = isClaim ? await bountyApi.claimBounty(id, payload) : await bountyApi.submitProposal(id, payload);
+      if (disposed) return;
+      if (!result.ok) { toast.error(result.error.message); return; }
+      toast.success(isClaim ? '已认领并提交响应报价，等待需求方处理' : '响应方案已提交，等待需求方处理');
       return load();
     }
     const cancelButton = target.closest('[data-action="cancel"]');

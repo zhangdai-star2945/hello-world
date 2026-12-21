@@ -30,9 +30,12 @@ import {
 } from '../core/demand-bounty.js';
 import { bountyClaimApi } from './bounty-claim-api.js';
 import { acceptedView, claimDetail, requesterClaims } from './bounty-views.js';
-import { categoryNameOf, currentUser, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
+import { categoryNameOf, currentUser, effectiveSubjectOf, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
 import { local } from './storage.js';
 import { attachDemand, checkBuyerRisk, recordBuyerPublish } from './governance-api.js';
+import {
+  DEMAND_TYPE_LABEL, enterpriseDemandSummary, normalizeEnterpriseDemand, validateEnterpriseDemandPayload, validatePersonalDemandPayload,
+} from '../utils/enterprise-demand.js';
 
 export * from './bounty-claim-api.js';
 
@@ -43,6 +46,30 @@ const MESSAGES_BOUNTY = {
   loginRequired: '请先登录',
   notFound: '需求不存在或已被删除',
 };
+
+/* ---------------------------- task-75：身份 / 类型 权限 ---------------------------- */
+export function identityOfUser(user) { return user && user.identity === 'enterprise' ? 'enterprise' : 'personal'; }
+export function enterpriseCertifiedOf(user) { return Boolean(user && user.enterpriseProfile && user.enterpriseProfile.certified === true); }
+/** 发布前双重校验：个人只能发个人需求；企业（已认证）只能发企业需求 */
+export function publishIdentityError(user, demandType) {
+  if (!user) return { code: 'DEMAND_LOGIN_REQUIRED', message: '请先登录后再发布需求' };
+  const active = identityOfUser(user);
+  if (demandType === 'enterprise') {
+    if (active !== 'enterprise') return { code: 'DEMAND_IDENTITY_FORBIDDEN', message: '请先切换为企业认证用户再发布企业需求' };
+    if (!enterpriseCertifiedOf(user)) return { code: 'IDENTITY_ENTERPRISE_NOT_CERTIFIED', message: '请先完成企业认证（演示）再发布企业需求' };
+    return null;
+  }
+  if (active !== 'personal') return { code: 'DEMAND_IDENTITY_FORBIDDEN', message: '请切换为个人用户发布个人需求' };
+  return null;
+}
+/** 认领/提案前校验：仅企业身份 + 已认证 + 具备供货资质 */
+export function claimIdentityError(user) {
+  if (!user) return { code: 'DEMAND_LOGIN_REQUIRED', message: '请先登录' };
+  if (identityOfUser(user) !== 'enterprise') return { code: 'DEMAND_IDENTITY_FORBIDDEN', message: '仅已认证企业供货方可认领需求（请切换为企业身份并具备供货资质）' };
+  if (!enterpriseCertifiedOf(user)) return { code: 'IDENTITY_ENTERPRISE_NOT_CERTIFIED', message: '请先完成企业认证（演示）后再认领需求' };
+  if (!(user.enterpriseProfile && user.enterpriseProfile.supplyQualified === true)) return { code: 'DEMAND_SUPPLY_QUALIFICATION_REQUIRED', message: '当前企业仅完成采购认证；认领/供货需具备供货资质（演示：企业认证时勾选供货资质或使用预认证供货账号）' };
+  return null;
+}
 
 /** 需求编号：DM + 年月日 + 4 位序号 */
 function nextDemandId(list, now) {
@@ -79,15 +106,22 @@ function canUpdateBounty(demand, user, now) {
  */
 export async function listBounties(params = {}) {
   const user = currentUser();
-  const who = subjectOf(user);
+  const who = effectiveSubjectOf(user);
   const gate = canAct(who, DEMAND_ACTIONS.view);
   if (!gate.ok) return fail(gate.code, gate.message);
   const now = Number(params.now) || nowTs();
   const categories = local.get(STORAGE_KEYS.categories, []);
   const visible = [DEMAND_STATUS.open, DEMAND_STATUS.claimed, DEMAND_STATUS.negotiating, DEMAND_STATUS.expired];
-  let rows = readDemands()
+  const allRows = readDemands()
     .map((item) => viewOf(item, now))
     .filter((item) => visible.indexOf(item.displayStatus) >= 0);
+  const counts = {
+    all: allRows.length,
+    enterprise: allRows.filter((item) => item.demandType === 'enterprise').length,
+    personal: allRows.filter((item) => item.demandType !== 'enterprise').length,
+  };
+  const type = params.type === 'enterprise' || params.type === 'personal' ? params.type : 'all';
+  let rows = type === 'all' ? allRows : allRows.filter((item) => (item.demandType === 'enterprise' ? 'enterprise' : 'personal') === type);
   if (params.categoryId) rows = rows.filter((item) => item.categoryId === params.categoryId);
   rows.sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
   const userId = (user && user.id) || '';
@@ -117,9 +151,18 @@ export async function listBounties(params = {}) {
         myClaimStatus: myClaim ? myClaim.status : '',
         myClaimStatusLabel: myClaim ? (CLAIM_STATUS_LABEL[myClaim.status] || myClaim.status) : '',
         canClaim: canAct(who, DEMAND_ACTIONS.claim, gateView(item, now), userId).ok,
+        // task-75：混合广场徽标/企业正式摘要（旧数据迁移后 demandType=personal）
+        demandType: item.demandType === 'enterprise' ? 'enterprise' : 'personal',
+        demandTypeLabel: DEMAND_TYPE_LABEL[item.demandType === 'enterprise' ? 'enterprise' : 'personal'],
+        requesterIdentity: item.requesterIdentity === 'enterprise' ? 'enterprise' : 'personal',
+        requesterName: item.requesterName || '',
+        enterpriseCertified: item.demandType === 'enterprise' ? item.enterpriseCertified !== false : false,
+        enterpriseSummary: item.demandType === 'enterprise' ? enterpriseDemandSummary(item) : null,
       };
     }),
     total: rows.length,
+    counts,
+    type,
     subject: who,
     now,
   });
@@ -145,6 +188,8 @@ export async function listMyBounties(params = {}) {
         // 费米估算：约 25–30% 的悬赏单 0 投标 → 挂单超 2/3 有效期仍无人响应时给醒目提示
         needsNudge: needsResponseNudge(item, now),
         canCancel: canAct(subjectOf(user), DEMAND_ACTIONS.cancel, gateView(item, now), user.id).ok,
+        demandTypeLabel: DEMAND_TYPE_LABEL[item.demandType === 'enterprise' ? 'enterprise' : 'personal'],
+        enterpriseSummary: item.demandType === 'enterprise' ? enterpriseDemandSummary(item) : null,
       };
     })
     .sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
@@ -159,7 +204,7 @@ export async function listMyBounties(params = {}) {
  */
 export async function getBounty(id, params = {}) {
   const user = currentUser();
-  const who = subjectOf(user);
+  const who = effectiveSubjectOf(user);
   const gate = canAct(who, DEMAND_ACTIONS.view);
   if (!gate.ok) return fail(gate.code, gate.message);
   const now = Number(params.now) || nowTs();
@@ -172,6 +217,15 @@ export async function getBounty(id, params = {}) {
   const claims = claimsOf(found);
   const ownClaim = who === SUBJECTS.supply ? claimOfSupplier(found, userId) : null;
   const myClaim = ownClaim ? claimDetail(ownClaim) : null;
+  // task-75：企业需求认领强制认证校验（按需求方所选认证；不要求/其他不拦；演示按供货企业档案声明）
+  let certCheck = { required: [], missing: [], ok: true };
+  if (found.demandType === 'enterprise' && found.enterpriseDemand) {
+    const edm = normalizeEnterpriseDemand(found.enterpriseDemand);
+    const required = edm.inspection.certifications.filter((c) => c !== 'none' && c !== 'other');
+    const owned = (user && user.enterpriseProfile && Array.isArray(user.enterpriseProfile.certifications)) ? user.enterpriseProfile.certifications : [];
+    const missing = required.filter((c) => owned.indexOf(c) < 0);
+    certCheck = { required, owned, missing, ok: missing.length === 0 };
+  }
 
   let claimList = [];
   if (isRequester) claimList = requesterClaims(found);
@@ -191,6 +245,12 @@ export async function getBounty(id, params = {}) {
       canPropose: canAct(who, DEMAND_ACTIONS.propose, gateView(found, now), userId).ok,
       canCancel: canAct(who, DEMAND_ACTIONS.cancel, gateView(found, now), userId).ok,
       canUpdate: canUpdateBounty(found, user, now),
+      demandType: found.demandType === 'enterprise' ? 'enterprise' : 'personal',
+      demandTypeLabel: DEMAND_TYPE_LABEL[found.demandType === 'enterprise' ? 'enterprise' : 'personal'],
+      requesterIdentity: found.requesterIdentity === 'enterprise' ? 'enterprise' : 'personal',
+      enterpriseCertified: found.demandType === 'enterprise' ? found.enterpriseCertified !== false : false,
+      enterpriseSummary: found.demandType === 'enterprise' ? enterpriseDemandSummary(found) : null,
+      certCheck,
       limits: {
         maxProposals: DEMAND_LIMITS.maxProposals,
         maxRejections: DEMAND_LIMITS.maxRejections,
@@ -201,32 +261,100 @@ export async function getBounty(id, params = {}) {
   });
 }
 
+/**
+ * 我的认领（task-75）：仅企业身份 + 已认证 + 供货资质可见；包含个人/企业需求认领；
+ * 企业需求显示硬性参数逐项达标/偏离摘要；旧认领记录保留并归为个人需求认领。
+ */
+export async function listMyClaims() {
+  const user = currentUser();
+  const gateErr = claimIdentityError(user);
+  if (gateErr) return fail(gateErr.code, gateErr.message);
+  const now = nowTs();
+  const rows = [];
+  readDemands().forEach((d) => {
+    const view = viewOf(d, now);
+    const edm = d.demandType === 'enterprise' && d.enterpriseDemand ? normalizeEnterpriseDemand(d.enterpriseDemand) : null;
+    const params = edm ? edm.quality.parameters : [];
+    claimsOf(d).filter((claim) => String(claim.supplierId) === String(user.id)).forEach((claim) => {
+      const proposals = Array.isArray(claim.proposals) ? claim.proposals : [];
+      const latest = proposals.length ? proposals[proposals.length - 1] : null;
+      const responses = latest
+        ? (Array.isArray(latest.qualityResponses) ? latest.qualityResponses : [])
+        : (Array.isArray(claim.qualityResponses) ? claim.qualityResponses : []);
+      const hardList = [];
+      params.forEach((p, index) => { if (p.hardness === 'hard') hardList.push({ p, index }); });
+      const respOf = (index) => responses.find((r) => Number(r.paramIndex) === index) || null;
+      const hardResults = edm ? hardList.map(({ p, index }) => { const r = respOf(index); return { paramIndex: index, name: p.name, direction: p.direction, threshold: p.threshold, min: p.min, max: p.max, unit: p.unit, status: r ? r.status : 'missing', note: r ? r.note : '' }; }) : [];
+      const allHardMet = edm ? hardResults.length > 0 && hardResults.every((r) => r.status === 'meet') : null;
+      const deviations = hardResults.filter((r) => r.status === 'deviate').map((r) => r.name + (r.note ? '（' + r.note + '）' : ''));
+      const quote = latest
+        ? { priceCents: latest.priceCents, qty: latest.qty, deliveryDays: latest.deliveryDays, note: latest.note || '', taxIncluded: latest.taxIncluded === undefined ? null : latest.taxIncluded }
+        : (claim.quote || null);
+      rows.push({
+        demandId: d.id, demandTitle: d.title, demandType: d.demandType === 'enterprise' ? 'enterprise' : 'personal',
+        demandTypeLabel: DEMAND_TYPE_LABEL[d.demandType === 'enterprise' ? 'enterprise' : 'personal'],
+        demandDisplayStatus: view.displayStatus, demandDisplayStatusLabel: view.displayStatusLabel,
+        claimId: claim.id, claimStatus: claim.status, claimStatusLabel: CLAIM_STATUS_LABEL[claim.status] || claim.status, claimedAt: claim.claimedAt,
+        quote, deliveryDays: quote ? quote.deliveryDays : claim.deliveryDays,
+        qualityResponses: hardResults.length ? hardResults : responses,
+        hardResults, allHardMet, deviations,
+        proposalsCount: proposals.length, latestProposalStatus: latest ? latest.status : '',
+        isLegacy: !d.demandType ? true : false,
+      });
+    });
+  });
+  rows.sort((a, b) => Number(b.claimedAt) - Number(a.claimedAt));
+  return ok({ list: rows, total: rows.length, now });
+}
+
 /* ------------------------------------------------------------------ *
  * 三、写入（发布 / 取消 / 修改 / 过期清理）
  * ------------------------------------------------------------------ */
 
-/** 发布需求：C 端购物者 或 B 端采购侧 */
+/** 发布需求（task-75）：个人身份 → 个人需求（简易校验）；企业认证身份 → 企业需求（专业字段/质量参数/附件校验）；校验通过立即发布 */
 export async function publishBounty(payload = {}) {
   const user = currentUser();
-  const who = subjectOf(user);
-  const gate = canAct(who, DEMAND_ACTIONS.publish, null, user && user.id);
-  if (!gate.ok) return fail(gate.code, gate.message);
-
+  if (!user) return fail('DEMAND_LOGIN_REQUIRED', MESSAGES_BOUNTY.loginRequired);
+  if (payload.demandType !== undefined && payload.demandType !== null && payload.demandType !== '' && ['personal', 'enterprise'].indexOf(payload.demandType) < 0) {
+    return fail('DEMAND_TYPE_FORBIDDEN', '需求类型只能是 personal（个人需求）或 enterprise（企业需求）', { field: 'demandType' });
+  }
+  const demandType = payload.demandType === 'enterprise' || payload.demandType === 'personal' ? payload.demandType : identityOfUser(user);
+  const identityError = publishIdentityError(user, demandType);
+  if (identityError) return fail(identityError.code, identityError.message);
   const now = nowTs();
   const categories = local.get(STORAGE_KEYS.categories, []);
   const categoryIds = (Array.isArray(categories) ? categories : []).map((item) => item.id);
-  const error = validateDraft(payload, { now, categoryIds });
-  if (error) return fail('DEMAND_INVALID', error.message, { field: error.field });
+  const expiresAt = expiresAtOf(now);
+  let enterpriseDemand = null;
+  let region = String(payload.region || '').trim();
+  let deliveryDeadline = payload.deliveryDeadline ? Number(payload.deliveryDeadline) : null;
+  if (demandType === 'personal') {
+    const error = validatePersonalDemandPayload(payload, { now, categoryIds });
+    if (error) return fail(error.code, error.message, { field: error.field });
+  } else {
+    const checked = validateEnterpriseDemandPayload(payload, { now, expiresAt });
+    if (!checked.ok) return fail(checked.code, checked.message, { field: checked.field, missing: checked.missing || [], errors: checked.errors || [] });
+    enterpriseDemand = checked.enterpriseDemand;
+    region = enterpriseDemand.delivery.region;
+    deliveryDeadline = Number.isFinite(new Date(enterpriseDemand.delivery.expectedDate + 'T00:00:00').getTime()) ? new Date(enterpriseDemand.delivery.expectedDate + 'T00:00:00').getTime() : null;
+  }
   // 治理层（sidecar）：非必需品类发布前做用户限购/异常复核预检；必需品不设限；超限拒绝发布
   const risk = checkBuyerRisk(user.id, { categoryId: payload.categoryId, targetPriceCents: Number(payload.targetPriceCents), targetQty: Number(payload.targetQty), atMs: now });
   if (!risk.ok) return fail(risk.code, risk.message);
 
   const list = readDemands();
+  const who = subjectOf(user);
+  const longTermDays = enterpriseDemand ? Number(enterpriseDemand.commercial.longTermDays) : 0;
+  const longTerm = payload.longTerm === true || (Number.isInteger(longTermDays) && longTermDays > 0);
+  const termDays = longTerm ? (longTermDays > 0 ? longTermDays : (Number(payload.termDays) || 30)) : 0;
   const demand = {
     id: nextDemandId(list, now),
     requesterId: user.id,
-    requesterName: user.nickname || '',
-    requesterType: who === SUBJECTS.procure ? 'enterprise' : 'consumer',
+    requesterName: demandType === 'enterprise' ? enterpriseDemand.buyer.enterpriseName : (user.nickname || ''),
+    requesterType: demandType === 'enterprise' ? 'enterprise' : (who === SUBJECTS.procure ? 'enterprise' : 'consumer'),
+    requesterIdentity: demandType,
+    demandType,
+    ...(demandType === 'enterprise' ? { enterpriseDemand, enterpriseCertified: true } : {}),
     title: String(payload.title).trim(),
     description: String(payload.description || '').trim(),
     categoryId: String(payload.categoryId),
@@ -234,24 +362,25 @@ export async function publishBounty(payload = {}) {
     targetQty: Math.trunc(Number(payload.targetQty)),
     targetUnit: String(payload.targetUnit),
     targetPriceCents: Math.trunc(Number(payload.targetPriceCents)),
-    deliveryDeadline: payload.deliveryDeadline ? Number(payload.deliveryDeadline) : null,
-    region: String(payload.region || '').trim(),
+    budgetCents: Math.trunc(Number(payload.targetPriceCents)),
+    deliveryDeadline,
+    region,
     status: DEMAND_STATUS.open,
     createdAt: now,
     updatedAt: now,
-    expiresAt: expiresAtOf(now),
+    expiresAt,
     /** 多家竞争：一张悬赏单可以有多个 claim（D2 起的新结构，旧 claim 单对象由 migrateDemand 迁入） */
     claims: [],
     agreedProposalId: null,
     productId: null,
     certReview: null,
-    timeline: [{ at: now, by: user.id, action: 'created', note: '发布需求悬赏单' }],
+    timeline: [{ at: now, by: user.id, action: 'created', note: demandType === 'enterprise' ? '发布企业采购需求' : '发布个人需求' }],
   };
   writeDemands([demand].concat(list));
   // 治理层（sidecar）：只记长期协议/治理元数据，不往旧需求对象加字段、不改返回结构
   attachDemand(demand.id, {
-    longTerm: payload.longTerm === true,
-    termDays: payload.longTerm === true ? (Number(payload.termDays) || 30) : 0,
+    longTerm,
+    termDays,
     categoryId: demand.categoryId, targetUnit: demand.targetUnit, targetQty: demand.targetQty,
     targetPriceCents: demand.targetPriceCents, requesterId: user.id, atMs: now,
   });
@@ -372,6 +501,7 @@ export const bountyApi = {
   ...bountyClaimApi,
   listBounties,
   listMyBounties,
+  listMyClaims,
   getBounty,
   publishBounty,
   cancelBounty,

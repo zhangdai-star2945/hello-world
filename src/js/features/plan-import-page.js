@@ -11,8 +11,12 @@ import planApi from '../api/plan-api.js';
 import bountyApi from '../api/bounty-api.js';
 import demandDraftsApi from '../api/demand-drafts-api.js';
 import toast from '../components/toast.js';
+import identityApi from '../api/identity-api.js';
+import identityBanner from '../components/identity-banner.js';
 import { DEMAND_UNITS } from '../core/demand-constants.js';
 import { PLAN_PROMPT_TEMPLATE, PLAN_TEXT_EXAMPLE, parsePlanText, parseBudgetCents } from '../utils/plan-text-parse.js';
+import { ENTERPRISE_PLAN_PROMPT_TEMPLATE, ENTERPRISE_PLAN_TEXT_EXAMPLE, parseEnterprisePlanText } from '../utils/enterprise-plan-import.js';
+import { DEMAND_TYPE_LABEL, enterpriseMissingItems } from '../utils/enterprise-demand.js';
 
 const AI_FILE_MAX = 1024 * 1024;
 const WEEKDAYS = [['1', '周一'], ['2', '周二'], ['3', '周三'], ['4', '周四'], ['5', '周五'], ['6', '周六'], ['7', '周日']];
@@ -22,10 +26,12 @@ function bigrams(s) { const out = new Set(); for (let i = 0; i < s.length - 1; i
 
 export function render() {
   return h('div', { class: 'page__content plan-import-page', 'data-role': 'plan-import-page' },
+    identityBanner.render(),
     h('section', { class: 'card', 'data-role': 'pi-ai-card' },
       h('div', { class: 'section__head pi-head' },
         h('h1', { class: 'section__title' }, 'AI 粘贴生成定期购计划'),
         h('a', { class: 'btn btn--sm btn--secondary', href: '#/plans' }, '返回定期购')),
+      h('p', { class: 'demand-page__hint', 'data-role': 'pi-template-mode' }, '当前身份模板：加载中…（个人=简易版；企业=企业专业采购版，自动切换）'),
       h('p', { class: 'demand-page__hint' }, '复制下方「定期购专属提示词」发给外部大模型 → 把它输出的模板文本粘贴或上传到这里 → 解析后先预览、可逐项修改 → 再点「生成定期购计划」。只按周期采购，不设价格触发条件；预算只作单次预算上限校验与展示，不触发下单；不会自动提交。'),
       h('div', { class: 'gov-actions' },
         h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'pi-toggle' }, '展开提示词'),
@@ -73,6 +79,8 @@ export function render() {
         h('a', { class: 'btn btn--lg btn--secondary', href: '#/plans' }, '取消')),
       h('div', { 'data-role': 'pi-unmatched-actions', hidden: 'hidden' },
         h('p', { class: 'pi-unmatched-note', 'data-role': 'pi-unmatched-note' }, '未匹配到现有商品：不会生成定期购计划。你可以二选一：① 确认把这份需求公开挂到需求广场（生成悬赏需求，企业可认领提案）；② 先存为待发布需求草稿，到「我的需求 → 待发布草稿」继续编辑标题/数量/预算后再发布或删除。'),
+        h('p', { class: 'demand-card__nudge', 'data-role': 'pi-enterprise-draft-note', hidden: 'hidden' }, ''),
+        h('a', { class: 'btn btn--sm btn--secondary', href: '#/my-demands', 'data-role': 'pi-goto-my-demands', hidden: 'hidden' }, '去我的需求 / 企业草稿补齐'),
         h('div', { class: 'demand-form__actions' },
           h('button', { type: 'button', class: 'btn btn--lg btn--primary', 'data-action': 'pi-publish-demand' }, '确认生成公开采购需求（悬赏）'),
           h('button', { type: 'button', class: 'btn btn--lg btn--secondary', 'data-action': 'pi-save-draft' }, '存为待发布需求草稿'),
@@ -97,6 +105,12 @@ export function mount(el, params = {}, ctx = {}) {
   let categories = [];
   let products = [];
   let currentMatch = null;
+  let identityMode = 'personal';
+  let templateMode = { prompt: PLAN_PROMPT_TEMPLATE, example: PLAN_TEXT_EXAMPLE, professional: false };
+  let autoDraftId = '';
+  let autoDraftText = '';
+  let lastEnterpriseParsed = null;
+  const promptModeNode = role('pi-template-mode');
 
   const showMessages = (errors, warnings, okText) => {
     if (!msgBox) return;
@@ -123,10 +137,27 @@ export function mount(el, params = {}, ctx = {}) {
   const categoryNameOf = (id) => { const hit = categories.find((c) => c.id === id); return hit ? hit.name : ''; };
   const findCategoryId = (name) => { const wanted = String(name || '').trim(); const hit = categories.find((c) => c.name === wanted || c.id === wanted); return hit ? hit.id : ''; };
 
+  /** task-75：按当前身份自动切换 AI 模板（个人简易版 / 企业专业采购版）；切回个人恢复简易版 */
+  const applyIdentityTemplate = () => {
+    const idRes = identityApi.getIdentity();
+    identityMode = idRes.ok ? idRes.data.identity : 'personal';
+    const professional = identityMode === 'enterprise';
+    templateMode = professional
+      ? { prompt: ENTERPRISE_PLAN_PROMPT_TEMPLATE, example: ENTERPRISE_PLAN_TEXT_EXAMPLE, professional: true }
+      : { prompt: PLAN_PROMPT_TEMPLATE, example: PLAN_TEXT_EXAMPLE, professional: false };
+    if (promptBox) promptBox.value = templateMode.prompt;
+    if (promptModeNode) {
+      promptModeNode.textContent = professional
+        ? '当前身份：企业身份 → 已自动切换为「企业专业采购版」提示词/示例/解析（覆盖采购主体开票、执行标准、关键质量参数表、检测认证、交付包装、商务结算、附件说明；严禁编造检测/认证/证书）。未匹配商品将自动生成企业需求草稿（缺失必填高亮，补齐后才能发布），不会直接公开。企业身份切回个人后自动回到简易版，不混用。'
+        : '当前身份：个人身份 → 使用「个人简易版」提示词/示例/解析（标题/分类/预算/周期/首次日/次数/结束日等）；未匹配商品可存为个人需求草稿（仅个人必填）。企业身份将自动切换为专业采购版，不混用。';
+    }
+    if (!professional) { autoDraftId = ''; autoDraftText = ''; }
+  };
+
   const copyPrompt = () => {
-    const done = (okFlag) => { if (disposed) return; if (okFlag) toast.success('定期购专属提示词已复制'); else { setMsg('复制失败：请展开提示词后手动全选复制', 'error'); toast.error('复制失败，请手动复制'); } };
+    const done = (okFlag) => { if (disposed) return; if (okFlag) toast.success(templateMode.professional ? '企业专业采购版提示词已复制' : '定期购专属提示词已复制'); else { setMsg('复制失败：请展开提示词后手动全选复制', 'error'); toast.error('复制失败，请手动复制'); } };
     const fallback = () => { if (!promptBox) return false; promptBox.focus(); promptBox.select(); try { return document.execCommand('copy'); } catch (e) { return false; } };
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') navigator.clipboard.writeText(PLAN_PROMPT_TEMPLATE).then(() => done(true)).catch(() => done(fallback()));
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') navigator.clipboard.writeText(templateMode.prompt).then(() => done(true)).catch(() => done(fallback()));
     else done(fallback());
   };
 
@@ -226,9 +257,87 @@ export function mount(el, params = {}, ctx = {}) {
     return problems;
   };
 
+  /* ---------- task-75：企业专业版解析 → 未匹配自动生成企业需求草稿（不直接公开） ---------- */
+  const enterpriseDraftPayload = (parsed) => {
+    const baseTitle = pick('pi-title') ? pick('pi-title').value.trim() : parsed.title;
+    const desc = pick('pi-desc') ? pick('pi-desc').value.trim() : parsed.description;
+    const catId = pick('pi-category') ? pick('pi-category').value : '';
+    const budget = parseBudgetCents(pick('pi-budget') ? pick('pi-budget').value : '');
+    const qty = Number(pick('pi-qty') && pick('pi-qty').value !== '' ? pick('pi-qty').value : NaN);
+    const unit = pick('pi-unit') ? pick('pi-unit').value : (parsed.unit || '');
+    const edm = parsed.enterpriseDemand;
+    return {
+      demandType: 'enterprise', title: baseTitle, description: desc,
+      categoryId: catId, categoryName: catId ? categoryNameOf(catId) : (parsed.categoryName || ''),
+      targetQty: Number.isInteger(qty) ? qty : (parsed.qty === null || parsed.qty === undefined ? null : parsed.qty),
+      targetUnit: unit || '', targetPriceCents: budget.ok ? budget.cents : (parsed.budgetCents === null || parsed.budgetCents === undefined ? null : parsed.budgetCents),
+      region: edm.delivery.region || edm.buyer.region || parsed.region || '',
+      deliveryDeadline: edm.delivery.expectedDate ? new Date(edm.delivery.expectedDate + 'T23:59:59').getTime() : null,
+      enterpriseDemand: edm, source: 'ai-plan-import-enterprise',
+    };
+  };
+  const updateEnterpriseDraftUi = (draft, parseErrors) => {
+    const note = role('pi-enterprise-draft-note'); const goto = role('pi-goto-my-demands');
+    const publishBtn = qs('[data-action="pi-publish-demand"]', el); const saveBtn = qs('[data-action="pi-save-draft"]', el);
+    const miss = (draft && Array.isArray(draft.missingItems)) ? draft.missingItems : [];
+    if (note) {
+      note.hidden = false;
+      note.textContent = '企业专业版解析结果：未匹配到现有商品 → 已自动生成「企业需求草稿」' + (draft ? ' ' + draft.id : '') + '（不会直接公开）。' + (miss.length ? '当前缺失/待修正 ' + miss.length + ' 项必填：' + miss.join('、') + '。' : '企业必填已完整，可到我的需求核对后发布。') + (parseErrors && parseErrors.length ? ' 另有 ' + parseErrors.length + ' 处解析问题已留空/待核对（不猜测）。' : '');
+    }
+    if (goto) goto.hidden = false;
+    if (publishBtn) publishBtn.hidden = true; // 企业未匹配不在此处公开发布（须到我的需求补齐企业必填后发布）
+    if (saveBtn) saveBtn.textContent = '保存/更新企业需求草稿';
+  };
+  const clearEnterpriseDraftUi = () => {
+    const note = role('pi-enterprise-draft-note'); const goto = role('pi-goto-my-demands');
+    const publishBtn = qs('[data-action="pi-publish-demand"]', el); const saveBtn = qs('[data-action="pi-save-draft"]', el);
+    if (note) { note.hidden = true; note.textContent = ''; }
+    if (goto) goto.hidden = true;
+    if (publishBtn) publishBtn.hidden = false;
+    if (saveBtn) saveBtn.textContent = '存为待发布需求草稿';
+  };
+  const autoSaveEnterpriseDraft = (parsed) => {
+    const payload = enterpriseDraftPayload(parsed.draft);
+    const textNow = pick('pi-text') ? pick('pi-text').value : '';
+    const useId = autoDraftId && autoDraftText === textNow ? autoDraftId : '';
+    const res = demandDraftsApi.saveDemandDraft({ ...payload, ...(useId ? { id: useId } : {}) });
+    if (!res.ok) {
+      showMessages([res.error.message], [], '');
+      toast.error(res.error.message);
+      return null;
+    }
+    autoDraftId = res.data.draft.id; autoDraftText = textNow;
+    updateEnterpriseDraftUi(res.data.draft, parsed.errors);
+    return res.data.draft;
+  };
+
   const onParse = () => {
     const input = pick('pi-text');
-    const result = parsePlanText(input ? input.value : '');
+    const text = input ? input.value : '';
+    applyIdentityTemplate();
+    if (identityMode === 'enterprise') {
+      const result = parseEnterprisePlanText(text);
+      if (result.errors.some((e) => e.indexOf('文本为空') >= 0 || e.indexOf('未识别到模板字段') >= 0)) {
+        if (previewCard) previewCard.hidden = true;
+        showMessages(result.errors, result.warnings, '');
+        toast.error('解析失败：' + result.errors[0]);
+        return;
+      }
+      fillPreview(result.draft);
+      lastEnterpriseParsed = result;
+      if (currentMatch && currentMatch.matched) {
+        clearEnterpriseDraftUi();
+        showMessages(result.errors, result.warnings, result.errors.length ? '已填入可识别字段（企业专业版），请修正后生成定期购计划' : '解析成功（企业专业版）：已匹配商品，可核对预览后生成定期购计划');
+        if (result.errors.length) toast.error('有 ' + result.errors.length + ' 处需核对'); else toast.success('解析完成（企业专业版），已匹配商品');
+      } else {
+        const saved = autoSaveEnterpriseDraft(result);
+        showMessages(result.errors, result.warnings, saved ? ('未匹配现有商品：已自动生成企业需求草稿 ' + saved.id + '，不会直接公开；请补齐企业必填后再发布') : '');
+        if (saved) toast.success('未匹配商品，已自动生成企业需求草稿（缺失必填高亮）'); else toast.error('生成企业需求草稿失败');
+      }
+      return;
+    }
+    clearEnterpriseDraftUi();
+    const result = parsePlanText(text);
     if (!result.ok) {
       if (previewCard) previewCard.hidden = true;
       showMessages(result.errors, result.warnings, '');
@@ -290,6 +399,11 @@ export function mount(el, params = {}, ctx = {}) {
   };
 
   const publishDemand = async () => {
+    if (identityMode === 'enterprise') {
+      showMessages(['当前为企业身份：未匹配内容已/将自动保存为「企业需求草稿」，不会直接公开；请到「我的需求 → 待发布草稿」补齐企业必填后发布。企业身份不能直接发布个人需求。'], [], '');
+      toast.error('企业需求请保存为企业草稿并在我的需求补齐后发布');
+      return;
+    }
     const payload = readDemandPayload();
     const problems = demandProblems(payload);
     if (problems.length) { showMessages(problems, [], ''); toast.error(problems[0]); return; }
@@ -300,6 +414,14 @@ export function mount(el, params = {}, ctx = {}) {
     navigate('#/demand/' + encodeURIComponent(result.data.demand.id));
   };
   const saveDraft = () => {
+    if (identityMode === 'enterprise') {
+      if (!lastEnterpriseParsed) { showMessages(['请先「解析并预览」企业专业版模板，自动生成/保存企业需求草稿'], [], ''); toast.error('尚未解析企业专业版文本'); return; }
+      const draft = autoSaveEnterpriseDraft(lastEnterpriseParsed);
+      if (disposed || !draft) return;
+      toast.success('企业需求草稿已保存：' + draft.id + '（缺失必填 ' + ((draft.missingItems || []).length) + ' 项，补齐后才能发布）');
+      navigate('#/my-demands');
+      return;
+    }
     const payload = readDemandPayload();
     const problems = demandProblems(payload);
     if (problems.length) { showMessages(problems, [], ''); toast.error(problems[0]); return; }
@@ -334,7 +456,12 @@ export function mount(el, params = {}, ctx = {}) {
       return;
     }
     if (target.closest('[data-action="pi-copy"]')) { copyPrompt(); return; }
-    if (target.closest('[data-action="pi-example"]')) { const input = pick('pi-text'); if (input) input.value = PLAN_TEXT_EXAMPLE; showMessages([], ['已填入示例文本（已匹配商品：五常大米），点「解析并预览」'], ''); return; }
+    if (target.closest('[data-action="pi-example"]')) {
+      const input = pick('pi-text');
+      if (input) input.value = templateMode.example;
+      showMessages([], [templateMode.professional ? '已填入企业专业版示例（未匹配样例：工业级无水乙醇，用于生成企业需求草稿；点「解析并预览」）' : '已填入示例文本（已匹配商品：五常大米），点「解析并预览」试试'], '');
+      return;
+    }
     if (target.closest('[data-action="pi-parse"]')) { onParse(); return; }
     if (target.closest('[data-action="pi-clear"]')) { const input = pick('pi-text'); if (input) input.value = ''; if (fileInput) fileInput.value = ''; if (previewCard) previewCard.hidden = true; showMessages([], [], ''); return; }
     if (target.closest('[data-action="pi-generate"]')) { generatePlan(); return; }
@@ -348,7 +475,9 @@ export function mount(el, params = {}, ctx = {}) {
   el.addEventListener('click', onClick);
   el.addEventListener('input', onEdit);
   el.addEventListener('change', onEdit);
-  return () => { disposed = true; el.removeEventListener('click', onClick); el.removeEventListener('input', onEdit); el.removeEventListener('change', onEdit); if (fileInput) fileInput.removeEventListener('change', onFile); };
+  const identityOff = identityBanner.mount(el, { onChanged: () => { applyIdentityTemplate(); lastEnterpriseParsed = null; clearEnterpriseDraftUi(); if (previewCard) previewCard.hidden = true; currentMatch = null; showMessages([], ['已切换身份：' + (identityMode === 'enterprise' ? '企业专业采购版' : '个人简易版') + '模板已即时更新'], ''); } });
+  applyIdentityTemplate();
+  return () => { disposed = true; el.removeEventListener('click', onClick); el.removeEventListener('input', onEdit); el.removeEventListener('change', onEdit); if (fileInput) fileInput.removeEventListener('change', onFile); if (typeof identityOff === 'function') identityOff(); };
 }
 
 export default { render, mount };

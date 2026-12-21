@@ -46,6 +46,13 @@ export function claimBrief(claim) {
     claimedAt: claim.claimedAt,
     status: claim.status,
     statusLabel: CLAIM_STATUS_LABEL[claim.status] || claim.status,
+    // task-75：企业需求认领响应/报价/交期/硬性参数达标摘要（旧认领无这些字段 → 默认空，不破坏旧视图）
+    qualityResponses: Array.isArray(claim.qualityResponses) ? claim.qualityResponses : [],
+    quote: claim.quote && typeof claim.quote === 'object' ? claim.quote : null,
+    deliveryDays: claim.deliveryDays === undefined ? null : claim.deliveryDays,
+    allHardMet: typeof claim.allHardMet === 'boolean' ? claim.allHardMet : null,
+    deviations: Array.isArray(claim.deviations) ? claim.deviations : [],
+    certificationsSnapshot: Array.isArray(claim.certificationsSnapshot) ? claim.certificationsSnapshot : [],
     ...quota,
   };
 }

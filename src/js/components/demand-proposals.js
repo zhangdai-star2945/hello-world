@@ -45,6 +45,14 @@ function proposalRow(claim, proposal, options = {}) {
     h('p', { class: 'demand-proposal__meta' },
       '可供 ' + proposal.qty + ' · 交付 ' + proposal.deliveryDays + ' 天 · 提交于 ' + formatCertDate(proposal.at)),
     proposal.note ? h('p', { class: 'demand-proposal__note' }, '说明：' + proposal.note) : null,
+    Array.isArray(proposal.qualityResponses) && proposal.qualityResponses.length
+      ? h('div', { class: 'demand-proposal__quality', 'data-role': 'proposal-quality-responses' },
+        ...proposal.qualityResponses.map((r) => h('p', { class: 'demand-card__meta', 'data-role': 'proposal-quality-item' },
+          (r.name || '参数') + '：' + (r.status === 'meet' ? '达标' : (r.status === 'deviate' ? '偏离 — ' + (r.note || '') : '未响应')))))
+      : null,
+    (proposal.taxIncluded !== undefined && proposal.taxIncluded !== null) || proposal.warranty
+      ? h('p', { class: 'demand-proposal__meta' }, (proposal.taxIncluded !== undefined && proposal.taxIncluded !== null ? '报价口径：' + (proposal.taxIncluded ? '含税' : '不含税') : '') + (proposal.warranty ? ' · 质保：' + proposal.warranty : ''))
+      : null,
     proposal.status === PROPOSAL_STATUS.rejected ? reasonNode : null,
     canDecide
       ? h('div', { class: 'demand-proposal__actions' },

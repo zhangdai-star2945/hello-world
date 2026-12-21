@@ -28,6 +28,7 @@ import { h, qs, qsa, on, svgIcon } from '../core/dom.js';
 import api from '../api/mock-api.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
+import identityPanel from '../components/identity-panel.js';
 
 /**
  * 构建版本文案缓存（模块级）：「关于」弹窗挂在 #modal-root、不在 page 内，
@@ -123,6 +124,7 @@ export function render(params = {}, ctx = {}) {
       h('p', { class: 'account-card__level', 'data-role': 'member-level' }, memberLevelText(memberLevelOf(0))),
       h('button', { type: 'button', class: 'btn btn--ghost btn--block text-danger', 'data-action': 'logout' }, MESSAGES.profile.logout),
     ),
+    identityPanel.render(),
     h(
       'div',
       { class: 'profile-page__main' },
@@ -205,10 +207,10 @@ export function render(params = {}, ctx = {}) {
         h(
           'div',
           { class: 'section__head' },
-          h('h2', { class: 'section__title' }, '需求悬赏单'),
+          h('h2', { class: 'section__title' }, '需求广场'),
           h('a', { class: 'link', href: '#/demands' }, '需求广场 ›'),
         ),
-        h('p', { class: 'profile-preorders__desc' }, '把需求公开挂出来，让供货企业直接认领；也可以看看别人需要什么。'),
+        h('p', { class: 'profile-preorders__desc' }, '需求广场混合展示企业采购与个人需求：个人身份可发布个人需求（简易）；已认证企业身份可发布企业采购需求（专业 A–F 表单）；已认证且具备供货资质的企业可认领响应。'),
         h(
           'div',
           { class: 'profile-demands__actions' },
@@ -317,6 +319,7 @@ export function mount(el, params = {}, ctx = {}) {
   const store = ctx.store;
   const page = qs('.profile-page', el) || el;
   const offs = [];
+  offs.push(identityPanel.mount(page));
   let timer = null;
 
   const theme = weekendTheme(Date.now());

@@ -15,6 +15,8 @@ import { formatDate } from './demands.js';
 import { DEMAND_STATUS } from '../core/demand-bounty.js';
 import { DEMAND_UNITS } from '../core/demand-constants.js';
 import demandDraftsApi from '../api/demand-drafts-api.js';
+import identityBanner from '../components/identity-banner.js';
+import identityApi from '../api/identity-api.js';
 
 const yuanToCentsStrict = (text) => {
   const raw = String(text === undefined || text === null ? '' : text).trim();
@@ -34,6 +36,7 @@ export function render() {
   return h(
     'div',
     { class: 'page__content demand-page' },
+    identityBanner.render(),
     h(
       'section',
       { class: 'card' },
@@ -41,9 +44,9 @@ export function render() {
         'div',
         { class: 'section__head' },
         h('h1', { class: 'section__title' }, '我的需求'),
-        h('a', { class: 'btn btn--sm btn--primary', href: '#/demand-new' }, '发布需求'),
+        h('a', { class: 'btn btn--sm btn--primary', href: '#/demand-new', 'data-role': 'new-demand-link' }, '发布需求'),
       ),
-      h('p', { class: 'demand-page__hint' }, '多条需求会同时挂单；多家企业可竞争投标，由你择优接受。'),
+      h('p', { class: 'demand-page__hint' }, '我发布的：显示全部已发布需求（含历史个人需求与当前企业身份发布的企业采购需求），按徽标区分；多家企业可竞争投标，由你择优接受。'),
       h('div', { class: 'demand-list', 'data-role': 'my-demand-list' }, h('div', { class: 'skeleton skeleton--row' })),
     ),
     h(
@@ -52,8 +55,17 @@ export function render() {
       h('div', { class: 'section__head' },
         h('h2', { class: 'section__title' }, '待发布需求草稿'),
         h('span', { class: 'tag tag--info', 'data-role': 'draft-count' }, '0 条')),
-      h('p', { class: 'demand-page__hint' }, 'AI 定期购未匹配商品时，可先存为待发布需求草稿（不会公开展示、不会自动发布）；在这里可编辑标题/数量/预算等，确认后再发布或删除。'),
+      h('p', { class: 'demand-page__hint' }, '草稿按当前身份显示：个人草稿=简易表单；企业草稿=企业专业采购表单（A–F）。可保存未完成草稿，但企业草稿缺必填时不能发布（会列出缺失项）；补齐后才能发布。切换身份不会删除另一身份的草稿。'),
       h('div', { class: 'demand-list', 'data-role': 'draft-list', 'aria-live': 'polite' }),
+    ),
+    h(
+      'section',
+      { class: 'card', 'data-role': 'my-claims-card', hidden: 'hidden' },
+      h('div', { class: 'section__head' },
+        h('h2', { class: 'section__title' }, '我的认领'),
+        h('span', { class: 'tag tag--info', 'data-role': 'my-claims-count' }, '0 条')),
+      h('p', { class: 'demand-page__hint' }, '仅已认证企业供货方（企业身份 + 供货资质）可见：显示已认领的个人需求/企业需求、报价/交期、企业需求逐项硬性参数响应与偏离摘要；旧认领记录保留并显示为个人需求认领。'),
+      h('div', { class: 'demand-list', 'data-role': 'my-claims-list', 'aria-live': 'polite' }),
     ),
   );
 }
@@ -63,6 +75,9 @@ export function mount(el) {
   const host = qs('[data-role="my-demand-list"]', el);
   const draftHost = qs('[data-role="draft-list"]', el);
   const draftCount = qs('[data-role="draft-count"]', el);
+  const claimsCard = qs('[data-role="my-claims-card"]', el);
+  const claimsHost = qs('[data-role="my-claims-list"]', el);
+  const claimsCount = qs('[data-role="my-claims-count"]', el);
   let editingId = '';
 
   const paintDrafts = (list) => {
@@ -75,8 +90,11 @@ export function mount(el) {
     }
     list.forEach((d) => {
       const editing = editingId === d.id;
-      const card = h('article', { class: 'demand-card draft-card', 'data-role': 'draft-card', 'data-draft-id': d.id });
-      if (editing) {
+      const isEnterprise = d.demandType === 'enterprise';
+      const typeLabel = isEnterprise ? '企业需求草稿' : '个人需求草稿';
+      const missing = Array.isArray(d.missingItems) ? d.missingItems : [];
+      const card = h('article', { class: 'demand-card draft-card', 'data-role': 'draft-card', 'data-draft-id': d.id, 'data-demand-type': isEnterprise ? 'enterprise' : 'personal' });
+      if (editing && !isEnterprise) {
         card.appendChild(h('div', { class: 'section__head' }, h('h3', { class: 'demand-card__title' }, '编辑草稿 ' + d.id), h('span', { class: 'tag tag--warning' }, '未发布')));
         card.appendChild(h('div', { class: 'pi-grid' },
           h('label', { class: 'field' }, h('span', { class: 'field__label' }, '标题（2–40 字）'), h('input', { class: 'input', type: 'text', 'data-draft-field': 'title', maxlength: '40', value: d.title })),
@@ -92,11 +110,15 @@ export function mount(el) {
       } else {
         card.appendChild(h('div', { class: 'demand-card__head' },
           h('h3', { class: 'demand-card__title', 'data-role': 'draft-title' }, d.title),
-          h('span', { class: 'tag tag--warning', 'data-role': 'draft-status' }, '待发布草稿')));
-        card.appendChild(h('p', { class: 'demand-card__nums' }, '需求 ' + d.targetQty + ' ' + d.targetUnit + ' · 预算 ' + formatCents(d.targetPriceCents)));
+          h('span', { class: 'tag tag--' + (isEnterprise ? 'info' : 'warning'), 'data-role': 'draft-type-badge' }, typeLabel + ' · 待发布')));
+        card.appendChild(h('p', { class: 'demand-card__nums' }, '需求 ' + (d.targetQty === null || d.targetQty === undefined ? '—' : d.targetQty) + ' ' + (d.targetUnit || '—') + ' · 预算 ' + (Number.isFinite(Number(d.targetPriceCents)) && d.targetPriceCents !== null ? formatCents(d.targetPriceCents) : '—')));
         card.appendChild(h('p', { class: 'demand-card__meta' }, '分类：' + (d.categoryName || d.categoryId) + (d.region ? ' · 地区：' + d.region : '') + ' · 保存于 ' + formatDate(d.updatedAt || d.createdAt)));
+        if (missing.length) card.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'draft-missing', style: 'color:#b45309' }, '⚠ 待完善 ' + missing.length + ' 项必填：' + missing.join('、')));
+        else card.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'draft-complete' }, '✓ 必填项完整，可发布'));
         card.appendChild(h('div', { class: 'demand-card__actions' },
-          h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'draft-edit', 'data-id': d.id }, '编辑'),
+          isEnterprise
+            ? h('a', { class: 'btn btn--sm btn--secondary', 'data-action': 'draft-edit-enterprise', 'data-id': d.id, href: '#/demand-new?draft=' + encodeURIComponent(d.id) }, '继续编辑（企业专业表单）')
+            : h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'draft-edit', 'data-id': d.id }, '编辑'),
           h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'draft-publish', 'data-id': d.id }, '发布需求'),
           h('button', { type: 'button', class: 'btn btn--sm btn--ghost text-danger', 'data-action': 'draft-delete', 'data-id': d.id }, '删除')));
       }
@@ -114,6 +136,45 @@ export function mount(el) {
     if (!item.claimCount) return '暂无企业认领';
     return item.claimCount + ' 家企业认领 · ' + item.proposalCount + ' 个方案'
       + (item.pendingCount ? '（' + item.pendingCount + ' 个待处理）' : '');
+  };
+
+  const loadClaims = async () => {
+    if (!claimsHost || !claimsCard) return;
+    const idRes = identityApi.getIdentity();
+    if (!idRes.ok) return;
+    const d = idRes.data;
+    const newLink = qs('[data-role="new-demand-link"]', el);
+    if (newLink) newLink.textContent = d.identity === 'enterprise' ? '发布企业需求' : '发布个人需求';
+    claimsCard.hidden = d.identity !== 'enterprise';
+    if (d.identity !== 'enterprise') return;
+    clear(claimsHost);
+    if (!d.permissions.canClaim) {
+      if (claimsCount) claimsCount.textContent = '—';
+      claimsHost.appendChild(h('p', { class: 'demand-page__hint', 'data-role': 'my-claims-unavailable' }, '当前企业仅完成采购认证（未具备供货资质）：暂不能认领需求；可在「个人中心 → 企业认证」勾选供货资质（演示）或使用预认证供货账号后查看我的认领。'));
+      return;
+    }
+    const res = await bountyApi.listMyClaims();
+    if (disposed) return;
+    if (!res.ok) { if (claimsCount) claimsCount.textContent = '—'; claimsHost.appendChild(h('p', { class: 'demand-page__hint' }, res.error.message)); return; }
+    if (claimsCount) claimsCount.textContent = res.data.list.length + ' 条';
+    if (!res.data.list.length) { claimsHost.appendChild(h('p', { class: 'demand-page__hint', 'data-role': 'my-claims-empty' }, '暂无认领记录。可在需求广场查看并认领需求（企业需求需逐项响应硬性参数）。')); return; }
+    res.data.list.forEach((c) => {
+      const devList = (c.hardResults || []).filter((r) => r.status === 'deviate');
+      const card = h('article', { class: 'demand-card', 'data-role': 'my-claim-item', 'data-demand-id': c.demandId, 'data-demand-type': c.demandType });
+      card.appendChild(h('div', { class: 'demand-card__head' },
+        h('h3', { class: 'demand-card__title' }, c.demandTitle),
+        h('div', { class: 'demand-card__badges' },
+          h('span', { class: 'tag tag--' + (c.demandType === 'enterprise' ? 'info' : 'muted'), 'data-role': 'claim-demand-type' }, c.demandType === 'enterprise' ? '企业采购' : '个人需求（含旧认领）'),
+          h('span', { class: 'tag tag--info', 'data-role': 'my-claim-status' }, c.claimStatusLabel))));
+      card.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'my-claim-quote' }, c.quote ? ('我的报价：' + formatCents(c.quote.priceCents) + ' / 单位 · 可供 ' + c.quote.qty + ' · 交期 ' + c.quote.deliveryDays + ' 天' + (c.demandType === 'enterprise' && c.quote.taxIncluded !== null ? ' · 口径：' + (c.quote.taxIncluded ? '含税' : '不含税') : '')) : '尚未提交报价方案'));
+      if (c.demandType === 'enterprise') {
+        card.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'my-claim-hard-summary' }, c.allHardMet ? '✓ 全部硬性参数达标' : ('偏离 ' + devList.length + ' 项' + (devList.length ? '：' + (c.deviations || []).join('；') : ''))));
+        if ((c.hardResults || []).length) card.appendChild(h('p', { class: 'demand-card__meta gov-line--mono', 'data-role': 'my-claim-responses' }, c.hardResults.map((r) => r.name + '：' + (r.status === 'meet' ? '达标' : r.status === 'deviate' ? '偏离（' + r.note + '）' : '未响应')).join(' ｜ ')));
+      }
+      card.appendChild(h('p', { class: 'demand-card__meta' }, '需求状态：' + c.demandDisplayStatusLabel + ' · 认领于 ' + formatDate(c.claimedAt) + ' · 已提交 ' + c.proposalsCount + ' 个方案'));
+      card.appendChild(h('div', { class: 'demand-card__actions' }, h('a', { class: 'link', href: '#/demand/' + encodeURIComponent(c.demandId) }, '查看需求与响应 ›')));
+      claimsHost.appendChild(card);
+    });
   };
 
   const load = async () => {
@@ -135,7 +196,12 @@ export function mount(el) {
           { class: 'demand-card', 'data-role': 'demand-card', dataset: { id: item.id, status: item.displayStatus } },
           h('div', { class: 'demand-card__head' },
             h('h3', { class: 'demand-card__title' }, item.title),
-            h('span', { class: 'tag tag--' + TONE_OF(item.displayStatus), 'data-role': 'demand-status' }, item.displayStatusLabel)),
+            h('div', { class: 'demand-card__badges' },
+              h('span', { class: 'tag tag--' + (item.demandType === 'enterprise' ? 'info' : 'muted'), 'data-role': 'demand-type-badge' }, item.demandType === 'enterprise' ? '企业采购' : '个人需求'),
+              h('span', { class: 'tag tag--' + TONE_OF(item.displayStatus), 'data-role': 'demand-status' }, item.displayStatusLabel))),
+          item.demandType === 'enterprise' && item.enterpriseSummary
+            ? h('p', { class: 'demand-card__meta', 'data-role': 'enterprise-summary' }, (item.enterpriseSummary.enterpriseName || '企业采购') + '（已认证 · 演示）｜执行标准 ' + item.enterpriseSummary.standardLabel + ' ' + item.enterpriseSummary.standardNo + ' ｜ 硬性参数 ' + item.enterpriseSummary.hardParamCount + ' 项 ｜ 报价截止 ' + formatDate(item.enterpriseSummary.quoteDeadline) + ' ｜ 交期 ' + (item.enterpriseSummary.expectedDate || '—'))
+            : null,
           h('p', { class: 'demand-card__nums' },
             '需求 ' + item.targetQty + ' ' + item.targetUnit + ' · 期望单价 ' + formatCents(item.targetPriceCents)),
           h('p', { class: 'demand-card__meta', 'data-role': 'demand-claims' },
@@ -182,10 +248,10 @@ export function mount(el) {
     }
     const pubBtn = target.closest('[data-action="draft-publish"]');
     if (pubBtn) {
-      const res = await demandDraftsApi.publishDemandDraft(pubBtn.dataset.id);
+    const res = await demandDraftsApi.publishDemandDraft(pubBtn.dataset.id);
       if (disposed) return;
       if (!res.ok) { toast.error(res.error.message); return; }
-      toast.success('草稿已发布为公开采购需求');
+      toast.success('草稿已发布到需求广场');
       editingId = '';
       await loadDrafts();
       await load();
@@ -215,10 +281,13 @@ export function mount(el) {
   };
 
   el.addEventListener('click', onClick);
+  const identityOff = identityBanner.mount(el, { onChanged: () => { location.reload(); } });
   load();
   loadDrafts();
+  loadClaims();
   return () => {
     disposed = true;
+    if (typeof identityOff === 'function') identityOff();
     el.removeEventListener('click', onClick);
   };
 }

@@ -15,8 +15,11 @@ import {
   CLAIMABLE_STATUS,
   effectiveStatus,
   migrateDemand,
+  subjectOf,
+  SUBJECTS,
 } from '../core/demand-bounty.js';
 import { local } from './storage.js';
+import { activeIdentityOf, effectiveEnterpriseProfile } from './identity-api.js';
 
 /** 当前会话用户（读持久会话，避免与 mock-api 循环依赖） */
 export function currentUser() {
@@ -35,6 +38,9 @@ export function currentUser() {
     role: user.role,
     accountType: user.accountType,
     businessSide: user.businessSide,
+    // task-75：当前身份（个人/企业）与企业认证档案（已有供货资质 factory 默认企业预认证）
+    identity: activeIdentityOf(user),
+    enterpriseProfile: effectiveEnterpriseProfile(user.id),
   };
 }
 
@@ -66,6 +72,8 @@ export function viewOf(demand, now) {
   const shown = effectiveStatus(demand, now);
   return {
     ...demand,
+    demandType: demand.demandType === 'enterprise' ? 'enterprise' : 'personal',
+    requesterIdentity: demand.requesterIdentity === 'enterprise' ? 'enterprise' : 'personal',
     displayStatus: shown,
     displayStatusLabel: DEMAND_STATUS_LABEL[shown] || shown,
     expired: shown === 'expired',
@@ -97,6 +105,18 @@ export function categoriesOf() {
 
 export const nowTs = () => Date.now();
 
+/**
+ * task-75 有效主体（认领/提案视角）：
+ *   企业身份 + 已认证 + 供货资质（legacy factory 预认证）→ supply（可认领/提案；也可作为企业采购方发布企业需求）；
+ *   其他沿用既有 subjectOf（个人 shopper → consumer；factory 仍 supply）。
+ */
+export function effectiveSubjectOf(user) {
+  if (!user) return subjectOf(user);
+  const p = user.enterpriseProfile;
+  if (user.identity === 'enterprise' && p && p.certified === true && p.supplyQualified === true) return SUBJECTS.supply;
+  return subjectOf(user);
+}
+
 export default {
   currentUser,
   readDemands,
@@ -106,4 +126,5 @@ export default {
   categoryNameOf,
   categoriesOf,
   nowTs,
+  effectiveSubjectOf,
 };

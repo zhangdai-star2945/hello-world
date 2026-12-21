@@ -26,9 +26,10 @@ import {
   subjectOf,
   validateProposal,
 } from '../core/demand-bounty.js';
-import { currentUser, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
+import { currentUser, effectiveSubjectOf, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
 import { claimDetail, proposalView, quotaOf, requesterClaims, acceptedView } from './bounty-views.js';
 import { checkEnterpriseEligibility, evaluateProposalMeta, recordDeal, recordProposalMeta } from './governance-api.js';
+import { CERT_OPTIONS, normalizeEnterpriseDemand, labelOf } from '../utils/enterprise-demand.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -83,6 +84,67 @@ function loadDemand(demandId) {
   return { list, index, target: list[index], error: null };
 }
 
+/* ---------------- task-75：身份 + 企业需求逐项硬性参数响应 / 报价 / 交期 ---------------- */
+function claimIdentityErrorLocal(user) {
+  if (!user) return { code: 'DEMAND_LOGIN_REQUIRED', message: '请先登录' };
+  if (!(user.identity === 'enterprise')) return { code: 'DEMAND_IDENTITY_FORBIDDEN', message: '仅已认证企业供货方可认领需求（请切换为企业身份并具备供货资质）' };
+  if (!(user.enterpriseProfile && user.enterpriseProfile.certified === true)) return { code: 'IDENTITY_ENTERPRISE_NOT_CERTIFIED', message: '请先完成企业认证（演示）后再认领需求' };
+  if (user.enterpriseProfile.supplyQualified !== true) return { code: 'DEMAND_SUPPLY_QUALIFICATION_REQUIRED', message: '当前企业仅完成采购认证；认领/供货需具备供货资质（演示：企业认证时勾选供货资质或使用预认证供货账号）' };
+  return null;
+}
+/**
+ * 校验并归一企业需求认领响应：每条硬性参数必须响应 达标/偏离；偏离必须写说明（≤100 字/项）；
+ * 参考参数可选；报价/交期/备注校验沿用 validateProposal（缺省 qty=需求数量、note≤100）。
+ */
+function validateEnterpriseResponse(demand, user, payload, now) {
+  const edm = normalizeEnterpriseDemand(demand.enterpriseDemand || {});
+  const params = edm.quality.parameters || [];
+  const input = Array.isArray(payload.qualityResponses) ? payload.qualityResponses : [];
+  const byIndex = new Map();
+  input.forEach((raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    const idx = Number(raw.paramIndex !== undefined ? raw.paramIndex : raw.index);
+    if (Number.isInteger(idx)) byIndex.set(idx, raw);
+  });
+  const responses = [];
+  const problems = [];
+  params.forEach((p, index) => {
+    const r = byIndex.get(index);
+    if (p.hardness === 'hard') {
+      if (!r || ['meet', 'deviate'].indexOf(r.status) < 0) { problems.push({ paramIndex: index, name: p.name || ('参数' + (index + 1)), reason: 'missing' }); return; }
+      const note = String(r.note || '').trim();
+      if (r.status === 'deviate' && !note) { problems.push({ paramIndex: index, name: p.name || ('参数' + (index + 1)), reason: 'deviate-note-required' }); return; }
+      if (note.length > 100) { problems.push({ paramIndex: index, name: p.name || ('参数' + (index + 1)), reason: 'note-too-long' }); return; }
+      responses.push({ paramIndex: index, name: p.name, direction: p.direction, hardness: 'hard', status: r.status, note });
+    } else if (r && ['meet', 'deviate'].indexOf(r.status) >= 0) {
+      const note = String(r.note || '').trim().slice(0, 100);
+      responses.push({ paramIndex: index, name: p.name, direction: p.direction, hardness: 'reference', status: r.status, note });
+    }
+  });
+  if (problems.length) {
+    const first = problems[0];
+    const reasonText = first.reason === 'missing' ? '未响应硬性参数「' + first.name + '」' : (first.reason === 'deviate-note-required' ? '偏离项「' + first.name + '」必须填写偏离说明（替代值/原因，≤100 字）' : '偏离说明不超过 100 字（「' + first.name + '」）');
+    return { ok: false, code: 'DEMAND_QUALITY_RESPONSE_REQUIRED', message: reasonText, field: 'qualityResponses', problems };
+  }
+  // 体系/行业认证强制项（按需求方所选；none/other 不拦；演示按供货企业档案声明）
+  const required = edm.inspection.certifications.filter((c) => c !== 'none' && c !== 'other');
+  const owned = (user.enterpriseProfile && Array.isArray(user.enterpriseProfile.certifications)) ? user.enterpriseProfile.certifications : [];
+  const missingCerts = required.filter((c) => owned.indexOf(c) < 0);
+  if (missingCerts.length) {
+    return { ok: false, code: 'DEMAND_CERT_REQUIRED', message: '未具备需求方要求的认证：' + missingCerts.map((c) => labelOf(CERT_OPTIONS, c)).join('、') + '（演示按企业认证档案声明校验）', field: 'certifications', missingCerts };
+  }
+  const qty = payload.qty === undefined || payload.qty === null || payload.qty === '' ? demand.targetQty : payload.qty;
+  const invalid = validateProposal({ ...payload, qty });
+  if (invalid) return { ok: false, code: 'DEMAND_PROPOSAL_INVALID', message: invalid.message, field: invalid.field };
+  const hardParams = [];
+  params.forEach((p, index) => { if (p.hardness === 'hard') hardParams.push(index); });
+  const hardResults = hardParams.map((index) => { const p = params[index]; const r = responses.find((x) => x.paramIndex === index); return { paramIndex: index, name: p.name, direction: p.direction, threshold: p.threshold, min: p.min, max: p.max, unit: p.unit, status: r.status, note: r.note }; });
+  const allHardMet = hardResults.every((r) => r.status === 'meet');
+  const deviations = hardResults.filter((r) => r.status === 'deviate').map((r) => r.name + '：' + r.note);
+  const quote = { priceCents: Math.trunc(Number(payload.priceCents)), qty: Math.trunc(Number(qty)), deliveryDays: Math.trunc(Number(payload.deliveryDays)), note: String(payload.note || '').trim().slice(0, DEMAND_LIMITS.proposalNoteMax), taxIncluded: edm.commercial.priceTaxIncluded === true ? true : (edm.commercial.priceTaxIncluded === false ? false : null), warranty: String(payload.warranty || '').trim().slice(0, 30) };
+  return { ok: true, data: { edm, responses, hardResults, allHardMet, deviations, quote, qty, proposalFields: { priceCents: quote.priceCents, qty: quote.qty, deliveryDays: quote.deliveryDays, note: quote.note, taxIncluded: quote.taxIncluded, warranty: quote.warranty, qualityResponses: responses } } };
+}
+
 /* ------------------------------------------------------------------ *
  * 二、认领（多家竞争：open 后进入 claimed；claimed/negotiating 下其他人仍可认领）
  * ------------------------------------------------------------------ */
@@ -90,9 +152,11 @@ function loadDemand(demandId) {
 /**
  * 认领：仅 B 端供货侧，且不能认领自己发的。
  */
-export async function claimBounty(id) {
+export async function claimBounty(id, payload = {}) {
   const user = currentUser();
-  const who = subjectOf(user);
+  const identityErr = claimIdentityErrorLocal(user);
+  if (identityErr) return fail(identityErr.code, identityErr.message);
+  const who = effectiveSubjectOf(user);
   const { list, index, target, error } = loadDemand(id);
   if (error) return error;
   const now = nowTs();
@@ -102,37 +166,66 @@ export async function claimBounty(id) {
   const eligible = checkEnterpriseEligibility(user.id, id);
   if (!eligible.ok) return fail(eligible.code, eligible.message);
 
-  const from = effectiveStatus(target, now);
-  let status = target.status;
-  if (from === DEMAND_STATUS.open) {
-    const transition = assertTransition(DEMAND_STATUS.open, DEMAND_STATUS.claimed);
-    if (transition) return fail(transition.code, transition.message);
-    status = DEMAND_STATUS.claimed;
+  const isEnterprise = Boolean(target.enterpriseDemand);
+  if (!isEnterprise) {
+    // 个人需求认领：沿用旧流程（仅需企业供货方身份；报价/交期可在随后提交方案时填写）
+    const from = effectiveStatus(target, now);
+    let status = target.status;
+    if (from === DEMAND_STATUS.open) {
+      const transition = assertTransition(DEMAND_STATUS.open, DEMAND_STATUS.claimed);
+      if (transition) return fail(transition.code, transition.message);
+      status = DEMAND_STATUS.claimed;
+    }
+    const claim = {
+      id: nextClaimId(target), supplierId: user.id, supplierName: (user.enterpriseProfile && user.enterpriseProfile.enterpriseName) || user.nickname || user.phone || '',
+      claimedAt: now, status: CLAIM_STATUS.active, proposals: [], proposalsUsed: 0, rejectionsUsed: 0, qualityResponses: [],
+    };
+    const next = { ...target, status, updatedAt: now, claims: claimsOf(target).concat([claim]), timeline: (target.timeline || []).concat([{ at: now, by: user.id, action: 'claimed', note: '供货企业认领：' + claim.supplierName }]) };
+    const copy = list.slice(); copy[index] = next; writeDemands(copy);
+    return ok({ demand: { ...viewOf(next, now), claimCount: claimsOf(next).length }, claim: claimDetail(claim) });
   }
 
+  // 企业需求：认领必须逐项硬性参数响应（达标/偏离+说明）+ 报价 + 交期，一次完成并生成首份方案
+  const checked = validateEnterpriseResponse(target, user, payload, now);
+  if (!checked.ok) return fail(checked.code, checked.message, { field: checked.field, problems: checked.problems || [], missingCerts: checked.missingCerts || [] });
+  const resp = checked.data;
+  const gov = evaluateProposalMeta({ demand: target, merchantId: user.id, priceCents: resp.proposalFields.priceCents, costCents: payload.costCents === undefined || payload.costCents === null || payload.costCents === '' ? undefined : Number(payload.costCents), atMs: now });
+  if (!gov.ok) { const first = gov.errors[0]; return fail(first.code, first.message, { field: first.field || 'priceCents' }); }
+  let status = target.status;
+  if (effectiveStatus(target, now) === DEMAND_STATUS.open) {
+    const step1 = assertTransition(DEMAND_STATUS.open, DEMAND_STATUS.claimed);
+    if (step1) return fail(step1.code, step1.message);
+    status = DEMAND_STATUS.claimed;
+  }
+  if (status === DEMAND_STATUS.claimed) {
+    const step2 = assertTransition(DEMAND_STATUS.claimed, DEMAND_STATUS.negotiating);
+    if (step2) return fail(step2.code, step2.message);
+    status = DEMAND_STATUS.negotiating;
+  }
+  const claimId = nextClaimId(target);
+  const proposal = {
+    id: claimId + '-P1', at: now, by: user.id, priceCents: resp.proposalFields.priceCents, qty: resp.proposalFields.qty, deliveryDays: resp.proposalFields.deliveryDays,
+    note: resp.proposalFields.note, status: PROPOSAL_STATUS.pending,
+    qualityResponses: resp.proposalFields.qualityResponses, taxIncluded: resp.proposalFields.taxIncluded, warranty: resp.proposalFields.warranty,
+    costCents: gov.costCents === undefined ? null : gov.costCents,
+  };
   const claim = {
-    id: nextClaimId(target),
-    supplierId: user.id,
-    supplierName: user.nickname || user.phone || '',
-    claimedAt: now,
-    status: CLAIM_STATUS.active,
-    proposals: [],
-    proposalsUsed: 0,
-    rejectionsUsed: 0,
+    id: claimId, supplierId: user.id, supplierName: (user.enterpriseProfile && user.enterpriseProfile.enterpriseName) || user.nickname || user.phone || '',
+    claimedAt: now, status: CLAIM_STATUS.active, proposals: [proposal], proposalsUsed: 1, rejectionsUsed: 0,
+    qualityResponses: resp.proposalFields.qualityResponses, quote: { priceCents: resp.quote.priceCents, qty: resp.quote.qty, deliveryDays: resp.quote.deliveryDays, taxIncluded: resp.quote.taxIncluded },
+    deliveryDays: resp.quote.deliveryDays, allHardMet: resp.allHardMet, deviations: resp.deviations,
+    certificationsSnapshot: (user.enterpriseProfile && user.enterpriseProfile.certifications) || [],
   };
   const next = {
-    ...target,
-    status,
-    updatedAt: now,
-    claims: claimsOf(target).concat([claim]),
+    ...target, status, updatedAt: now, claims: claimsOf(target).concat([claim]),
     timeline: (target.timeline || []).concat([
-      { at: now, by: user.id, action: 'claimed', note: '供货企业认领：' + claim.supplierName },
+      { at: now, by: user.id, action: 'claimed', note: '企业供货方认领并响应：' + claim.supplierName },
+      { at: now, by: user.id, action: 'proposed', note: '提交企业响应方案（报价 + 交期 + 硬性参数逐项响应' + (resp.allHardMet ? '，全部达标' : '，偏离 ' + resp.deviations.length + ' 项') + '）' },
     ]),
   };
-  const copy = list.slice();
-  copy[index] = next;
-  writeDemands(copy);
-  return ok({ demand: viewOf(next, now), claim: claimDetail(claim) });
+  const copy = list.slice(); copy[index] = next; writeDemands(copy);
+  recordProposalMeta(target.id, proposal.id, { merchantId: user.id, priceCents: proposal.priceCents, costCents: gov.costCents, marginBp: gov.marginBp, costUndisclosed: gov.costUndisclosed, flags: gov.flags, referencePriceCents: gov.reference ? gov.reference.priceCents : null, atMs: now });
+  return ok({ demand: { ...viewOf(next, now), claimCount: claimsOf(next).length }, claim: claimDetail(claim), proposal: proposalView(proposal), quota: quotaOf(claim), proposalLimit: DEMAND_LIMITS.maxProposals, proposalLeft: Math.max(0, DEMAND_LIMITS.maxProposals - claim.proposalsUsed), mode: 'enterprise-claim' });
 }
 
 /* ------------------------------------------------------------------ *
@@ -145,7 +238,9 @@ export async function claimBounty(id) {
  */
 export async function submitProposal(demandId, payload = {}) {
   const user = currentUser();
-  const who = subjectOf(user);
+  const identityErr = claimIdentityErrorLocal(user);
+  if (identityErr) return fail(identityErr.code, identityErr.message);
+  const who = effectiveSubjectOf(user);
   const { list, index, target, error } = loadDemand(demandId);
   if (error) return error;
   const now = nowTs();
@@ -154,7 +249,15 @@ export async function submitProposal(demandId, payload = {}) {
   const eligible = checkEnterpriseEligibility(user.id, demandId);
   if (!eligible.ok) return fail(eligible.code, eligible.message);
 
-  const invalid = validateProposal(payload);
+  const isEnterprise = Boolean(target.enterpriseDemand);
+  const qty = payload.qty === undefined || payload.qty === null || payload.qty === '' ? target.targetQty : payload.qty;
+  let enterpriseResp = null;
+  if (isEnterprise) {
+    const checked = validateEnterpriseResponse(target, user, { ...payload, qty }, now);
+    if (!checked.ok) return fail(checked.code, checked.message, { field: checked.field, problems: checked.problems || [], missingCerts: checked.missingCerts || [] });
+    enterpriseResp = checked.data;
+  }
+  const invalid = isEnterprise ? null : validateProposal({ ...payload, qty });
   if (invalid) return fail('DEMAND_PROPOSAL_INVALID', invalid.message, { field: invalid.field });
   // 治理层（sidecar）：必需品成本/毛利护栏 + 近 30 天参考价标记（highPrice / abnormalLow 复核）
   const gov = evaluateProposalMeta({
@@ -175,14 +278,22 @@ export async function submitProposal(demandId, payload = {}) {
     id: nextProposalId(claim),
     at: now,
     by: user.id,
-    priceCents: Math.trunc(Number(payload.priceCents)),
-    qty: Math.trunc(Number(payload.qty)),
-    deliveryDays: Math.trunc(Number(payload.deliveryDays)),
-    note: String(payload.note || '').trim().slice(0, DEMAND_LIMITS.proposalNoteMax),
-    status: PROPOSAL_STATUS.pending,
+      priceCents: Math.trunc(Number(payload.priceCents)),
+      qty: Math.trunc(Number(qty)),
+      deliveryDays: Math.trunc(Number(payload.deliveryDays)),
+      note: String(payload.note || '').trim().slice(0, DEMAND_LIMITS.proposalNoteMax),
+      status: PROPOSAL_STATUS.pending,
+      ...(enterpriseResp ? { qualityResponses: enterpriseResp.proposalFields.qualityResponses, taxIncluded: enterpriseResp.proposalFields.taxIncluded, warranty: enterpriseResp.proposalFields.warranty, costCents: gov.costCents === undefined ? null : gov.costCents } : {}),
   };
   claim.proposals = claim.proposals.concat([proposal]);
   claim.proposalsUsed = Math.max(Number(claim.proposalsUsed) || 0, claim.proposals.length);
+  if (enterpriseResp) {
+    claim.qualityResponses = enterpriseResp.proposalFields.qualityResponses;
+    claim.quote = { priceCents: enterpriseResp.quote.priceCents, qty: enterpriseResp.quote.qty, deliveryDays: enterpriseResp.quote.deliveryDays, taxIncluded: enterpriseResp.quote.taxIncluded };
+    claim.deliveryDays = enterpriseResp.quote.deliveryDays;
+    claim.allHardMet = enterpriseResp.allHardMet;
+    claim.deviations = enterpriseResp.deviations;
+  }
 
   let status = target.status;
   if (effectiveStatus(target, now) === DEMAND_STATUS.claimed) {

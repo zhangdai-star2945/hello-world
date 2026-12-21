@@ -12,6 +12,7 @@
  */
 
 import api from './mock-api.js';
+import identityApi from './identity-api.js';
 import {
   IDLE_LIMITS,
   SELLER_TYPE,
@@ -74,6 +75,10 @@ export async function getIdleOnSaleCount() {
  * @returns {Promise<{ok:boolean, data?:{product:object, onSaleCount:number}, error?:object}>}
  */
 export async function publishIdle(draft = {}) {
+  // task-75 Q1-A：仅个人身份可发布闲置；企业身份请切回个人（企业可发企业商品/企业需求）
+  const idRes = identityApi.getIdentity();
+  if (!idRes.ok) return fail('UNAUTHORIZED', '请先登录');
+  if (idRes.data.identity !== 'personal') return fail('IDLE_IDENTITY_FORBIDDEN', '企业身份不能直接发布个人闲置；请先切换为个人身份（企业身份可发布企业商品/企业需求）');
   const context = await getPublishContext();
   if (!context.ok) return context;
 

@@ -127,6 +127,15 @@ check('页面/解析器无 fetch/XHR/WebSocket', !/\bfetch\s*\(|XMLHttpRequest|W
 check('解析器不碰 DOM/storage', !/localStorage|sessionStorage|document\.|window\./.test(parseSrc));
 check('解析器单位白名单取自 core（未改 core）', parseSrc.indexOf("from '../core/demand-constants.js'") >= 0 && parseSrc.indexOf('DEMAND_UNITS') >= 0);
 
+console.log('\n[8] task-77 UX：AI 需求导入默认折叠为一行入口 / 身份条一行紧凑');
+check('AI 需求导入默认折叠：入口常显（AI 需求导入（可选）· 点击展开提示词 / 粘贴 / 上传），内容区初始 hidden、aria-expanded=false', page.indexOf("'data-action': 'ai-panel-toggle'") >= 0 && page.indexOf("aria-expanded': 'false'") >= 0 && page.indexOf("'data-role': 'ai-import-body'") >= 0 && page.indexOf("hidden: 'hidden'") >= 0 && page.indexOf('AI 需求导入（可选）') >= 0 && page.indexOf('点击展开提示词 / 粘贴 / 上传') >= 0);
+check('折叠开关独立于 hidden 内容区：入口按钮在 ai-import-body 之前渲染，默认收起不显示提示词/粘贴框/解析/清空/文件选择', page.indexOf("'data-action': 'ai-panel-toggle'") > 0 && page.indexOf("'data-action': 'ai-panel-toggle'") < page.indexOf("'data-role': 'ai-import-body'") && page.indexOf("if (aiPanelBody) aiPanelBody.hidden = true;") >= 0);
+check('点击入口展开/收起：setAiExpanded 切换 aiPanelBody.hidden 与 aria-expanded；展开即显示提示词（promptWrap.hidden=false），内部原「收起/展开提示词」仍可单独切换', page.indexOf("setAiExpanded(Boolean(aiPanelBody && aiPanelBody.hidden))") >= 0 && page.indexOf('aiPanelBody.hidden = !expanded;') >= 0 && page.indexOf("setAttribute('aria-expanded', expanded ? 'true' : 'false')") >= 0 && page.indexOf('if (promptWrap) promptWrap.hidden = false;') >= 0 && page.indexOf('promptWrap.hidden = !promptWrap.hidden') >= 0);
+check('展开后原 AI 能力齐全：复制提示词/示例文本/粘贴框/解析并填入/清空/.md,.txt 文件选择/消息区', ['ai-copy', 'ai-example', 'ai-parse', 'ai-clear', 'ai-file', 'ai-messages', "data-field': 'ai-text'", 'data-role\': \'ai-prompt'].every((k) => page.indexOf(k) >= 0));
+check('解析仍只填表不自动发布：parseAndFill 仅调用解析/填表；发布仍只经 onSubmit 一处 publishBounty（单次）', (page.match(/publishBounty\(/g) || []).length === 1 && page.slice(page.indexOf('const parseAndFill'), page.indexOf('const onSubmit')).indexOf('publishBounty') < 0);
+check('需求发布页身份条精简为一行紧凑条（compact render/mount + CSS），保留企业认证/身份管理入口与切换按钮', page.indexOf('identityBanner.render({ compact: true })') >= 0 && page.indexOf('identityBanner.mount(el, { compact: true') >= 0 && read('src/js/components/identity-banner.js').indexOf('identity-banner--compact') >= 0 && read('src/js/components/identity-banner.js').indexOf('企业认证 / 身份管理') >= 0 && css.indexOf('.identity-banner--compact') >= 0);
+check('企业身份也可用折叠 AI 区：AI 区不再对企业隐藏；按身份切换企业专业版提示词/示例/解析并回填企业表单（只填表）', page.indexOf('if (aiCard) aiCard.hidden = false') >= 0 && page.indexOf('ENTERPRISE_PLAN_PROMPT_TEMPLATE') >= 0 && page.indexOf('ENTERPRISE_PLAN_TEXT_EXAMPLE') >= 0 && page.indexOf('parseEnterprisePlanText(aiText())') >= 0 && page.indexOf('enterpriseEditor.loadDraft(result.draft') >= 0);
+
 console.log('');
 if (failures.length) {
   console.log('FAIL ai-demand-import：' + passed + ' passed, ' + failures.length + ' failed');
