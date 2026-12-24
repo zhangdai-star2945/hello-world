@@ -8,7 +8,7 @@
  * 存储：用户记录内 `identity` / `enterpriseProfile` 字段（sxg:users，由 mock-api 登录/用户管理读写，不改其结构契约）。
  */
 import { STORAGE_KEYS } from '../core/constants.js';
-import { local } from './storage.js';
+import { local, session as sessionStore } from './storage.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -19,10 +19,23 @@ const DEMO_FACTORY_CODE = '91310000MA1DEMO01X';
 
 function readUsers() { const list = local.get(STORAGE_KEYS.users, []); return Array.isArray(list) ? list : []; }
 function writeUsers(list) { return local.set(STORAGE_KEYS.users, list); }
+/**
+ * 会话读取与 mock-api 的 readSessionRecord/getSession 对齐：
+ * 勾选「记住我」→ localStorage；未勾选（含注册后直接进入引导）→ sessionStorage。
+ * 历史版本这里只读 localStorage，导致「注册后未重新登录即提交企业认证」误报未登录（P7）。
+ */
+function readSessionRecord() {
+  const fromLocal = local.get(STORAGE_KEYS.session, null);
+  if (fromLocal && typeof fromLocal === 'object' && (fromLocal.token || fromLocal.userId || fromLocal.uid)) return fromLocal;
+  const fromSession = sessionStore.get(STORAGE_KEYS.session, null);
+  if (fromSession && typeof fromSession === 'object' && (fromSession.token || fromSession.userId || fromSession.uid)) return fromSession;
+  return null;
+}
 function sessionUserId() {
-  const raw = local.get(STORAGE_KEYS.session, null);
-  const s = raw && typeof raw === 'object' ? raw : null;
-  return s ? String(s.userId || s.uid || '') : '';
+  const s = readSessionRecord();
+  if (!s) return '';
+  if (s.expiresAt && Number.isFinite(Number(s.expiresAt)) && Date.now() > Number(s.expiresAt)) return '';
+  return String(s.userId || s.uid || '');
 }
 function rawUser(userId) { const id = String(userId || sessionUserId() || ''); return readUsers().find((u) => u && u.id === id) || null; }
 

@@ -68,7 +68,12 @@ export function setRebateRule(payload) { return withWrite((s) => engine.setRebat
 export function applyMember(payload) { return withWrite((s) => engine.applyMember(s, payload || {})); }
 export function reviewApplication(merchantId, memberId, payload) { return withWrite((s) => engine.reviewApplication(s, merchantId, memberId, payload || {})); }
 export function setMemberStatus(merchantId, memberId, status, options) { return withWrite((s) => engine.setMemberStatus(s, merchantId, memberId, status, options || {})); }
-export function updateMemberPermissions(merchantId, memberId, payload) { return withWrite((s) => engine.updateMemberPermissions(s, merchantId, memberId, payload || {})); }
+export function updateMemberPermissions(merchantId, memberId, payload, actor) {
+  // 兼容两种调用：角色字段放在 payload.actor（UI/多数用例），或作为第 4 个参数传入（旧测试/脚本）
+  const p = { ...(payload && typeof payload === 'object' ? payload : {}) };
+  if (actor !== undefined) p.actor = actor;
+  return withWrite((s) => engine.updateMemberPermissions(s, merchantId, memberId, p));
+}
 export function setMemberSpecialPrice(merchantId, memberId, productId, priceCents, actor) { return withWrite((s) => engine.setMemberSpecialPrice(s, merchantId, memberId, productId, priceCents, actor)); }
 export function setMemberSpecialRebateRate(merchantId, memberId, rebateRateBp, actor) { return withWrite((s) => engine.setMemberSpecialRebateRate(s, merchantId, memberId, rebateRateBp, actor)); }
 export function bindReferral(merchantId, referredMemberId, referrerMemberId, payload) { return withWrite((s) => engine.bindReferral(s, merchantId, referredMemberId, referrerMemberId, payload || {})); }

@@ -86,8 +86,14 @@ function isMerchantAdminActor(merchantId, actor) {
   }
   return false;
 }
+/**
+ * 商家管理写操作统一授权闸门（安全回归 P1）：
+ * - 仅接受商家管理员：字符串 actor === merchantId，或对象 actor（role 为 merchant/admin/merchant-admin 或缺省 + merchantId/userId 精确匹配），
+ *   且不得携带 memberId/memberSubjectId/operatorUserId（普通成员、企业操作员、平台账号、其他商家一律拒绝）；
+ * - 不再允许省略 actor 的“内部默认商家”旁路：所有公开写接口必须显式传入管理员身份；
+ * - 引擎内部需要连续写时，调用方已通过管理员校验并把同一个 actor 传入下一函数。
+ */
 function requireMerchantAdmin(merchantId, actor) {
-  if (actor === undefined || actor === null || actor === '') return null; // 引擎内部调用可省略 actor（等同商家身份）
   if (!isMerchantAdminActor(merchantId, actor)) return fail('CHANNEL_FORBIDDEN', '仅商家管理员可执行该配置/审核操作（成员、企业操作员、平台账号、其他商家均不可）');
   return null;
 }
@@ -293,7 +299,7 @@ export function configureMerchant(state, merchantId, payload = {}) {
 }
 export function setChannelEnabled(state, merchantId, enabled, actor) {
   const g = getMerchant(state, merchantId); if (g.error) return g.error;
-  const guard = requireMerchantAdmin(merchantId, actor) || guardActor(state, merchantId, actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(merchantId, actor); if (guard) return guard;
   g.merchant.channelEnabled = Boolean(enabled); g.merchant.updatedAt = Date.now();
   audit(state, { actor, action: enabled ? 'channel.enabled' : 'channel.disabled', merchantId, target: merchantId, detail: { channelEnabled: g.merchant.channelEnabled }, at: g.merchant.updatedAt });
   return ok({ merchant: clone(g.merchant) });
@@ -320,7 +326,7 @@ export function configureSettlement(state, merchantId, payload = {}) {
 
 export function createLevel(state, merchantId, payload = {}) {
   const id = trim(merchantId || payload.merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   const name = trim(payload.name); if (name.length < 1 || name.length > 40) return fail('CHANNEL_INVALID_INPUT', '等级名称需为 1–40 字', { field: 'name' });
   const code = trim(payload.code || name); const dup = state.levels.find((l) => l.merchantId === id && (l.code === code || l.name === name));
   if (dup) return fail('CHANNEL_LEVEL_DUPLICATE', '同商家等级名称或编码不能重复');
@@ -352,7 +358,7 @@ function syncLevelRules(state, level, actor, at) {
 }
 export function editLevel(state, merchantId, levelId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   const level = findLevel(state, id, levelId); if (!level) return fail('CHANNEL_LEVEL_NOT_FOUND', '等级不存在或不属于该商家');
   if (payload.name !== undefined) { const name = trim(payload.name); if (!name || name.length > 40) return fail('CHANNEL_INVALID_INPUT', '等级名称需为 1–40 字', { field: 'name' }); if (state.levels.some((l) => l.merchantId === id && l.id !== level.id && l.name === name)) return fail('CHANNEL_LEVEL_DUPLICATE', '同商家等级名称不能重复'); level.name = name; }
   if (payload.code !== undefined) { const code = trim(payload.code); if (!code) return fail('CHANNEL_INVALID_INPUT', 'code 不能为空'); if (state.levels.some((l) => l.merchantId === id && l.id !== level.id && l.code === code)) return fail('CHANNEL_LEVEL_DUPLICATE', '同商家等级编码不能重复'); level.code = code; }
@@ -374,7 +380,7 @@ export function editLevel(state, merchantId, levelId, payload = {}) {
 }
 export function setLevelStatus(state, merchantId, levelId, status, actor) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, actor); if (guard) return guard;
   const level = findLevel(state, id, levelId); if (!level) return fail('CHANNEL_LEVEL_NOT_FOUND', '等级不存在或不属于该商家');
   const next = status === 'disabled' ? 'disabled' : (status === 'active' ? 'active' : '');
   if (!next) return fail('CHANNEL_INVALID_INPUT', '等级状态只能是 active 或 disabled');
@@ -384,7 +390,7 @@ export function setLevelStatus(state, merchantId, levelId, status, actor) {
 }
 export function assignMemberLevel(state, merchantId, memberId, levelId, actor, options = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   if (member.status === 'pending' || member.status === 'terminated') return fail('CHANNEL_MEMBER_STATE', '仅 active/paused 成员可调整等级（pending 请审核时设置；terminated 不可调整）');
   let level = null;
@@ -397,7 +403,7 @@ export function assignMemberLevel(state, merchantId, memberId, levelId, actor, o
 /* ============================== 价格规则 / 返点规则 ============================== */
 export function setPriceRule(state, payload = {}) {
   const merchantId = trim(payload.merchantId); const g = getMerchant(state, merchantId); if (g.error) return g.error;
-  const guard = guardActor(state, merchantId, payload.actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(merchantId, payload.actor); if (guard) return guard;
   const product = findProduct(state, merchantId, payload.productId); if (!product) return fail('CHANNEL_PRODUCT_NOT_FOUND', '商品不存在或不属于该商家');
   let member = null; let level = null;
   if (payload.memberId) { member = findMember(state, merchantId, payload.memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家'); member = member.status === 'pending' ? null : member; }
@@ -430,7 +436,7 @@ export function setPriceRule(state, payload = {}) {
 }
 export function setRebateRule(state, payload = {}) {
   const merchantId = trim(payload.merchantId); const g = getMerchant(state, merchantId); if (g.error) return g.error;
-  const guard = guardActor(state, merchantId, payload.actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(merchantId, payload.actor); if (guard) return guard;
   if (payload.memberId && payload.levelId) return fail('CHANNEL_INVALID_INPUT', '个人特殊返点（memberId）与等级返点（levelId）不能同时设置');
   if (payload.memberId) { const m = findMember(state, merchantId, payload.memberId); if (!m) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家'); }
   if (payload.levelId) { const l = findLevel(state, merchantId, payload.levelId); if (!l) return fail('CHANNEL_LEVEL_NOT_FOUND', '等级不存在或不属于该商家'); }
@@ -464,12 +470,34 @@ export function setRebateRule(state, payload = {}) {
 }
 
 /* ============================== 成员申请 / 审核 / 状态 / 权限 ============================== */
+/**
+ * 推荐图防环（安全回归 P2）：active 推荐关系构成有向边 被推荐人→推荐人；
+ * 给 referred 设置推荐人 referrer 前，从 referrer 沿 active 边向上走，若能回到 referred 则说明会形成直接/间接互推环。
+ * 仅 active 关系参与成环判断；终止的历史关系不阻断新的合法改绑。
+ */
+function validateReferralNoCycle(state, merchantId, referrer, referred, actionLabel) {
+  if (!referrer || !referred || !referred.id) return null;
+  const seen = new Set();
+  let cursor = referrer.id;
+  while (cursor) {
+    if (cursor === referred.id) {
+      return fail('REFERRAL_CYCLE', '不能形成直接或间接互推/循环推荐关系' + (actionLabel ? '（' + actionLabel + '）' : '') + '：推荐人不得是被推荐人的下级或被推荐人本人推荐链上的人');
+    }
+    if (seen.has(cursor)) break; // 已存在的历史环（异常数据）避免遍历死循环
+    seen.add(cursor);
+    const edge = (state.referrals || []).find((r) => r.merchantId === merchantId && r.referredMemberId === cursor && r.status === 'active');
+    cursor = edge ? edge.referrerMemberId : null;
+  }
+  return null;
+}
 function validateReferrer(state, merchantId, referrerMemberId, applicant) {
   const ref = findMember(state, merchantId, referrerMemberId);
   if (!ref) return { error: fail('CHANNEL_NOT_FOUND', '推荐人不存在或不属于该商家') };
   if (applicant && (ref.id === applicant.id || ref.subjectId === applicant.subjectId)) return { error: fail('REFERRAL_SELF', '不能推荐自己') };
   if (ref.status !== 'active') return { error: fail('REFERRAL_REFERRER_INVALID', '推荐人须为 active 状态') };
   if (!ref.referralPermission) return { error: fail('REFERRAL_REFERRER_INVALID', '推荐人未开通推荐权限') };
+  const cycle = validateReferralNoCycle(state, merchantId, ref, applicant);
+  if (cycle) return { error: cycle };
   return { referrer: ref };
 }
 function createReferralRecord(state, merchantId, referrerMemberId, referredMemberId, actor, at, reasonText) {
@@ -508,7 +536,7 @@ export function applyMember(state, payload = {}) {
 }
 export function reviewApplication(state, merchantId, memberId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor || id); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员申请不存在或不属于该商家');
   if (member.status !== 'pending') return fail('CHANNEL_MEMBER_STATE', '仅 pending 申请可审核（当前状态：' + member.status + '）');
   const at = nowOf(payload.now); const approve = payload.approve === true;
@@ -533,7 +561,7 @@ export function reviewApplication(state, merchantId, memberId, payload = {}) {
 }
 export function setMemberStatus(state, merchantId, memberId, status, options = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, options.actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, options.actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   const next = status === 'paused' ? 'paused' : (status === 'terminated' ? 'terminated' : (status === 'active' ? 'active' : ''));
   if (!next) return fail('CHANNEL_INVALID_INPUT', '成员状态只能是 active / paused / terminated');
@@ -546,7 +574,7 @@ export function setMemberStatus(state, merchantId, memberId, status, options = {
 }
 export function updateMemberPermissions(state, merchantId, memberId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   if (member.status === 'pending') return fail('CHANNEL_MEMBER_STATE', 'pending 成员请在审核时设置权限');
   if ((payload.purchasePermission === undefined) && (payload.referralPermission === undefined)) return fail('CHANNEL_INVALID_INPUT', '请至少提供 purchasePermission 或 referralPermission');
@@ -559,7 +587,7 @@ export function updateMemberPermissions(state, merchantId, memberId, payload = {
 }
 export function setMemberSpecialPrice(state, merchantId, memberId, productId, priceCents, actor) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   const product = findProduct(state, id, productId); if (!product) return fail('CHANNEL_PRODUCT_NOT_FOUND', '商品不存在或不属于该商家');
   const at = Date.now(); member.specialPrices = member.specialPrices || {};
@@ -584,7 +612,7 @@ export function setMemberSpecialPrice(state, merchantId, memberId, productId, pr
 }
 export function setMemberSpecialRebateRate(state, merchantId, memberId, rebateRateBp, actor) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, actor); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   const at = Date.now();
   if (rebateRateBp === null || rebateRateBp === undefined || rebateRateBp === '') {
@@ -603,7 +631,7 @@ export function setMemberSpecialRebateRate(state, merchantId, memberId, rebateRa
 /* ============================== 推荐关系 / 企业操作员 ============================== */
 export function bindReferral(state, merchantId, referredMemberId, referrerMemberId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor || id); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，不能新增或变更推荐关系');
   if (payload.referrerMemberId && payload.referredMemberId) { const tmp = referrerMemberId; referrerMemberId = referredMemberId; referredMemberId = tmp; }
   const referred = findMember(state, id, referredMemberId); if (!referred) return fail('CHANNEL_NOT_FOUND', '被推荐成员不存在或不属于该商家');
@@ -618,7 +646,7 @@ export function bindReferral(state, merchantId, referredMemberId, referrerMember
 }
 export function terminateReferral(state, merchantId, referralId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor || id); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   const rec = (state.referrals || []).find((r) => r.id === String(referralId || '') && r.merchantId === id);
   if (!rec) return fail('REFERRAL_NOT_FOUND', '推荐关系不存在或不属于该商家');
   if (rec.status === 'terminated') return ok({ referral: clone(rec), idempotent: true });
@@ -631,7 +659,7 @@ export function terminateReferral(state, merchantId, referralId, payload = {}) {
 }
 export function rebindReferral(state, merchantId, referredMemberId, newReferrerMemberId, payload = {}) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, payload.actor || id); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, payload.actor); if (guard) return guard;
   if (!g.merchant.channelEnabled) return fail('CHANNEL_DISABLED', '商家渠道已停用，不能新增或变更推荐关系');
   const referred = findMember(state, id, referredMemberId); if (!referred) return fail('CHANNEL_NOT_FOUND', '被推荐成员不存在或不属于该商家');
   const newRef = payload.newReferrerMemberId || newReferrerMemberId;
@@ -701,6 +729,9 @@ export function requestReferralChange(state, payload = {}) {
   const current = currentActiveReferralOf(state, merchantId, member);
   const currentReferrerId = current ? current.referrerMemberId : (member.referrerMemberId || null);
   if (requested.id === currentReferrerId) return fail('CHANNEL_REFERRAL_REQUEST_INVALID', '新推荐人与当前有效推荐人相同，无需申请变更', { field: 'requestedReferrerMemberId' });
+  // 提前拦截明显成环的申请（审核通过前仍会以最新推荐图再次 DFS 校验，防止等待期间关系变化）
+  const cycleEarly = validateReferralNoCycle(state, merchantId, requested, member, '推荐变更申请');
+  if (cycleEarly) return cycleEarly;
   const dup = state.referralRequests.find((r) => r.merchantId === merchantId && r.memberId === member.id && r.status === 'pending');
   if (dup) return fail('CHANNEL_REFERRAL_REQUEST_DUPLICATE', '该成员已有待审核的推荐变更申请（' + dup.id + '），请等待商家审核或先由商家处理');
   const at = nowOf(payload.now); const seq = newSeq(state, 'referralRequest');
@@ -712,8 +743,9 @@ export function requestReferralChange(state, payload = {}) {
 export function reviewReferralRequest(state, merchantId, requestId, payload = {}) {
   ensureStateDefaults(state);
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const adminActor = payload.actor === undefined || payload.actor === null || payload.actor === '' ? id : payload.actor;
-  if (!isMerchantAdminActor(id, adminActor)) return fail('CHANNEL_FORBIDDEN', '仅商家可审核推荐变更申请（成员/操作员/平台/其他商家不可审核）');
+  const adminGuard = requireMerchantAdmin(id, payload.actor);
+  if (adminGuard) return adminGuard;
+  const adminActor = payload.actor;
   const req = state.referralRequests.find((r) => r.id === String(requestId === undefined || requestId === null ? '' : requestId) && r.merchantId === id);
   if (!req) return fail('CHANNEL_NOT_FOUND', '推荐变更申请不存在或不属于该商家');
   if (req.status !== 'pending') return fail('CHANNEL_REFERRAL_REQUEST_STATE', '仅待审核（pending）的推荐变更申请可审核（当前：' + req.status + '）');
@@ -731,6 +763,9 @@ export function reviewReferralRequest(state, merchantId, requestId, payload = {}
   const requested = findMember(state, id, req.requestedReferrerMemberId); if (!requested) return fail('CHANNEL_NOT_FOUND', '新推荐人不存在或不属于该商家');
   if (requested.id === member.id || requested.subjectId === member.subjectId) return fail('REFERRAL_REFERRER_INVALID', '新推荐人不可以是成员本人');
   if (requested.status !== 'active' || !requested.referralPermission) return fail('REFERRAL_REFERRER_INVALID', '新推荐人已不满足 active + 推荐权限，不能通过（申请保持待审核）');
+  // 审批时再次以当前最新推荐图做 DFS 环检测：申请提交后若推荐关系被其他绑定改变，仍不得通过形成互推/循环
+  const cycleAtApprove = validateReferralNoCycle(state, id, requested, member, '推荐变更审批');
+  if (cycleAtApprove) return cycleAtApprove;
   const current = currentActiveReferralOf(state, id, member);
   let referral = null; let terminated = [];
   if (current && current.referrerMemberId === requested.id) {
@@ -747,7 +782,7 @@ export function reviewReferralRequest(state, merchantId, requestId, payload = {}
 }
 export function grantOperator(state, merchantId, memberId, operatorUserId, permissionScope, actor) {
   const id = trim(merchantId); const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, actor || id); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, actor); if (guard) return guard;
   const member = findMember(state, id, memberId); if (!member) return fail('CHANNEL_NOT_FOUND', '成员不存在或不属于该商家');
   if (member.memberType !== 'enterprise' && member.subjectType !== 'enterprise') return fail('CHANNEL_OPERATOR_NOT_ENTERPRISE', '仅企业成员可授权操作员');
   const opUser = trim(operatorUserId); if (!opUser) return fail('CHANNEL_INVALID_INPUT', '缺少 operatorUserId', { field: 'operatorUserId' });
@@ -766,7 +801,7 @@ export function revokeOperator(state, merchantId, operatorId, payload = {}) {
   const actor = payload && typeof payload === 'object' ? payload.actor : payload;
   let id = trim(merchantId); let opId = trim(operatorId || (payload && typeof payload === 'object' ? payload.operatorId : ''));
   const g = getMerchant(state, id); if (g.error) return g.error;
-  const guard = guardActor(state, id, actor || id); if (guard) return guard;
+  const guard = requireMerchantAdmin(id, actor); if (guard) return guard;
   const rec = (state.operators || []).find((o) => o.id === opId && o.merchantId === id);
   if (!rec) return fail('CHANNEL_OPERATOR_NOT_FOUND', '操作员授权不存在或不属于该商家');
   if (rec.status === 'revoked') return ok({ operator: clone(rec), idempotent: true });
@@ -990,6 +1025,34 @@ function validatePurchaseOperator(state, merchantId, member, operatorUserId) {
   if (!Array.isArray(op.permissionScope) || op.permissionScope.indexOf('purchase') < 0) return fail('CHANNEL_OPERATOR_FORBIDDEN', '该操作员未被授权采购权限');
   return ok(op);
 }
+/**
+ * 成员/操作员订单操作身份绑定（P1 最小权限补充）：
+ * - 商家管理员可代为操作本商家订单（沿用既有管理能力）；
+ * - 普通成员只能操作“本人的订单”（actor 为成员 id/subjectId；创建时 memberId 即本人）；
+ * - 企业成员订单须由该成员名下 active 且具 purchase 权限的操作员发起（创建时另由 validatePurchaseOperator 校验 operatorUserId）；
+ * - 其他成员、其他企业操作员、平台账号、跨商家、缺省 actor 一律 CHANNEL_FORBIDDEN，不能借同商家成员身份绕过。
+ */
+function requireMemberOperationActor(state, merchantId, member, actor, operationLabel) {
+  if (isMerchantAdminActor(merchantId, actor)) return null;
+  const forbidden = () => fail('CHANNEL_FORBIDDEN', '仅' + (operationLabel || '订单') + '所属成员本人、该成员已授权采购操作员或商家管理员可操作（其他成员/操作员/平台/其他商家/缺省 actor 均不可）');
+  if (actor === undefined || actor === null || actor === '' || isPlatformActor(actor) || !member) return forbidden();
+  const opAllowed = (uid) => Boolean((state.operators || []).find((o) => o.merchantId === merchantId && o.memberId === member.id && o.operatorUserId === uid && o.status === 'active' && Array.isArray(o.permissionScope) && o.permissionScope.indexOf('purchase') >= 0));
+  if (typeof actor === 'string') {
+    if (actor === member.id || actor === member.subjectId) return null;
+    if (opAllowed(actor)) return null;
+    return forbidden();
+  }
+  if (typeof actor === 'object') {
+    if (actor.merchantId && actor.merchantId !== merchantId) return forbidden();
+    const mid = actor.memberId || actor.memberSubjectId || '';
+    if (mid) return (mid === member.id || mid === member.subjectId) ? null : forbidden();
+    const uid = actor.operatorUserId || actor.userId || '';
+    if (!uid || uid === merchantId) return forbidden();
+    if (uid === member.id || uid === member.subjectId) return null;
+    return opAllowed(uid) ? null : forbidden();
+  }
+  return forbidden();
+}
 
 /* ============================== 渠道采购单 / 支付 / 取消 ============================== */
 export function createChannelOrder(state, payload = {}) {
@@ -1001,6 +1064,7 @@ export function createChannelOrder(state, payload = {}) {
   if (!member.purchasePermission) return fail('CHANNEL_PERMISSION_DENIED', '成员未开通采购权限');
   const operatorCheck = validatePurchaseOperator(state, merchantId, member, payload.operatorUserId); if (!operatorCheck.ok) return operatorCheck;
   const operator = operatorCheck.data;
+  const actorBind = requireMemberOperationActor(state, merchantId, member, payload.actor, '采购单创建'); if (actorBind) return actorBind;
   const rawItems = Array.isArray(payload.items) ? payload.items : [];
   if (!rawItems.length) return fail('CHANNEL_ORDER_INVALID', '采购单至少需要 1 个商品行');
   const at = nowOf(payload.now || payload.atMs);
@@ -1065,6 +1129,8 @@ export function payOrder(state, orderId, payload = {}) {
   const order = findOrder(state, orderId); if (!order) return fail('CHANNEL_ORDER_NOT_FOUND', '渠道采购单不存在');
   if (payload.merchantId && payload.merchantId !== order.merchantId) return fail('CHANNEL_FORBIDDEN', '跨商家访问采购单被拒绝');
   const guard = guardActor(state, order.merchantId, payload.actor); if (guard) return guard;
+  const orderMember = findMember(state, order.merchantId, order.memberId);
+  const actorBind = requireMemberOperationActor(state, order.merchantId, orderMember, payload.actor, '订单支付'); if (actorBind) return actorBind;
   const existingRebates = () => (state.rebates || []).filter((r) => r.merchantId === order.merchantId && r.orderId === order.id && r.type === 'referral-l1').map(clone);
   if (['paid', 'partially-refunded', 'refunded'].indexOf(order.status) >= 0) return ok({ already: true, order: clone(order), rebates: existingRebates(), paymentRef: order.paymentRef || null, samePaymentRef: !payload.paymentRef || payload.paymentRef === order.paymentRef });
   if (order.status !== 'pending-payment') return fail('CHANNEL_ORDER_STATE', '仅待支付采购单可支付（当前状态：' + order.status + '）');
@@ -1097,6 +1163,8 @@ export function cancelOrder(state, orderId, payload = {}) {
   const order = findOrder(state, orderId); if (!order) return fail('CHANNEL_ORDER_NOT_FOUND', '渠道采购单不存在');
   if (payload.merchantId && payload.merchantId !== order.merchantId) return fail('CHANNEL_FORBIDDEN', '跨商家访问采购单被拒绝');
   const guard = guardActor(state, order.merchantId, payload.actor); if (guard) return guard;
+  const orderMember = findMember(state, order.merchantId, order.memberId);
+  const actorBind = requireMemberOperationActor(state, order.merchantId, orderMember, payload.actor, '订单取消'); if (actorBind) return actorBind;
   if (order.status === 'cancelled') return ok({ order: clone(order), already: true });
   if (order.status !== 'pending-payment') return fail('CHANNEL_ORDER_STATE', '仅未支付采购单可取消（当前状态：' + order.status + '）');
   const at = nowOf(payload.now); order.status = 'cancelled'; order.cancelledAt = at; order.updatedAt = at;
@@ -1107,7 +1175,7 @@ export function cancelOrder(state, orderId, payload = {}) {
 /* ============================== 返点状态流转 / 批量结算 ============================== */
 function actorGuardRebate(state, rebate, payload) {
   if (payload.merchantId && payload.merchantId !== rebate.merchantId) return fail('CHANNEL_FORBIDDEN', '跨商家访问返点流水被拒绝');
-  return guardActor(state, rebate.merchantId, payload.actor);
+  return requireMerchantAdmin(rebate.merchantId, payload.actor);
 }
 export function confirmRebate(state, rebateId, payload = {}) {
   const rb = findRebate(state, rebateId); if (!rb) return fail('CHANNEL_REBATE_NOT_FOUND', '返点流水不存在');
@@ -1160,7 +1228,7 @@ export function settleRebates(state, merchantId, rebateIds, payload = {}) {
   else if (rebateIds && typeof rebateIds === 'object' && !Array.isArray(rebateIds)) { opts = rebateIds; ids = opts.rebateIds || opts.ids; }
   mid = trim(mid);
   const g = getMerchant(state, mid); if (g.error) return g.error;
-  const guard = guardActor(state, mid, opts.actor || mid); if (guard) return guard;
+  const guard = requireMerchantAdmin(mid, opts.actor); if (guard) return guard;
   ensureStateDefaults(state);
   let targets;
   if (Array.isArray(ids)) { targets = []; const seen = new Set(); for (const id of ids) { const key = String(id === undefined || id === null ? '' : id); if (seen.has(key)) continue; seen.add(key); const rb = findRebate(state, id); if (!rb || rb.merchantId !== mid) return fail('CHANNEL_REBATE_NOT_FOUND', '返点流水不存在或不属于该商家：' + id); if (rb.type !== 'referral-l1' || rb.status !== 'pending-settle') return fail('CHANNEL_REBATE_STATE', '返点 ' + id + ' 当前不可结算（' + rb.type + '/' + rb.status + '）'); targets.push(rb); } }
@@ -1173,10 +1241,45 @@ export function settleRebates(state, merchantId, rebateIds, payload = {}) {
 }
 
 /* ============================== 退款 / 返点冲正（按原订单快照） ============================== */
+/**
+ * 退款权限（P1 修复的“冻结/结算/退款按既有契约+最小权限”部分）：
+ * - 商家管理员：可对本商家订单做全额/部分退款（沿用既有商家后台契约）；
+ * - 成员本人 / 同成员已授权且具采购权限的操作员：仅可对“自己的订单”发起全额退款（保留成员中心「成员侧演示全额退款」合法能力）；
+ * - 其他成员、无采购权限或已撤销的操作员、平台账号、其他商家：一律 CHANNEL_FORBIDDEN。
+ */
+function canSelfFullRefund(state, order, actor) {
+  if (actor === undefined || actor === null || actor === '' || isPlatformActor(actor)) return false;
+  const member = findMember(state, order.merchantId, order.memberId);
+  if (!member) return false;
+  const opAllowed = (operatorUserId) => {
+    const op = (state.operators || []).find((o) => o.merchantId === order.merchantId && o.memberId === member.id && o.operatorUserId === operatorUserId && o.status === 'active');
+    return Boolean(op && Array.isArray(op.permissionScope) && op.permissionScope.indexOf('purchase') >= 0);
+  };
+  if (typeof actor === 'string') {
+    if (actor === member.id || actor === member.subjectId) return true;
+    if (actor === order.merchantId) return false; // 管理员走 isMerchantAdminActor 分支
+    return opAllowed(actor);
+  }
+  if (typeof actor === 'object') {
+    if (actor.merchantId && actor.merchantId !== order.merchantId) return false;
+    const mid = actor.memberId || actor.memberSubjectId || '';
+    if (mid) return mid === member.id || mid === member.subjectId;
+    const uid = actor.operatorUserId || actor.userId || '';
+    if (!uid) return false;
+    if (uid === member.id || uid === member.subjectId) return true;
+    return opAllowed(uid);
+  }
+  return false;
+}
 export function refundOrder(state, orderId, payload = {}) {
   const order = findOrder(state, orderId); if (!order) return fail('CHANNEL_ORDER_NOT_FOUND', '渠道采购单不存在');
   if (payload.merchantId && payload.merchantId !== order.merchantId) return fail('CHANNEL_FORBIDDEN', '跨商家退款被拒绝');
-  const guard = guardActor(state, order.merchantId, payload.actor); if (guard) return guard;
+  const refundAdmin = isMerchantAdminActor(order.merchantId, payload.actor);
+  const refundTypeEarly = payload.type === 'full' ? 'full' : (payload.type === 'partial' ? 'partial' : '');
+  if (!refundAdmin) {
+    if (!canSelfFullRefund(state, order, payload.actor)) return fail('CHANNEL_FORBIDDEN', '仅商家管理员可退款；成员仅可全额退款本人订单（企业成员须由已授权采购操作员操作）');
+    if (refundTypeEarly !== 'full') return fail('CHANNEL_FORBIDDEN', '成员/操作员仅可对本人订单发起全额退款；部分退款需商家管理员操作');
+  }
   const refundId = trim(payload.refundId); if (!refundId) return fail('CHANNEL_INVALID_INPUT', '退款需提供 refundId（幂等键）', { field: 'refundId' });
   state.refunds = state.refunds || [];
   const existing = state.refunds.find((r) => r.merchantId === order.merchantId && r.refundId === refundId);

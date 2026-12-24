@@ -68,6 +68,7 @@ export function mount(el, params, ctx) {
   };
 
   const showApplyReport = (rows, summary) => {
+    if (!Array.isArray(rows)) return;
     const notes = rows
       .filter((row) => row.message)
       .map((row) => (row.titleSnapshot || row.productId) + '：' + row.message);
@@ -85,8 +86,10 @@ export function mount(el, params, ctx) {
       const result = await templateApi.applyTemplateToCart(apply.dataset.id);
       if (disposed) return;
       if (!result.ok) return toast.error(result.error.message);
-      showApplyReport(result.data.rows, result.data.summary);
-      toast.success('已加入购物车 ' + result.data.added.length + ' 项');
+      const added = Array.isArray(result.data.added) ? result.data.added : [];
+      // applyTemplateToCart 返回 { added, failed, summary }（没有 rows 字段）；失败/不可用行带 message，作为提示信息展示
+      showApplyReport(Array.isArray(result.data.failed) ? result.data.failed : [], result.data.summary);
+      toast.success('已加入购物车 ' + added.length + ' 项');
       return load();
     }
     if (toPlan) {

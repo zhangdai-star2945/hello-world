@@ -294,7 +294,7 @@ reset();
 sr = api.settleRebates(A, null, { actor: P });
 check('平台账号调用 settleRebates → CHANNEL_FORBIDDEN', !sr.ok && sr.error.code === 'CHANNEL_FORBIDDEN');
 sr = api.settleRebates(A, null, { actor: 'u-alice' });
-check('普通成员 u-alice 调用 settleRebates 沿用 MVP guardActor（本商家成员可调用；无待结算时 count=0 不产生批次/审计）——新配置类 API（结算配置/税配/申请审核）另行收紧为仅商家管理员', sr.ok === true && sr.data.count === 0 && sr.data.batch === null && api.getMerchantDashboard(A, A).data.settlementBatches.length === 0);
+check('普通成员 u-alice 调用 settleRebates → CHANNEL_FORBIDDEN（P1 权限修复：结算属商家管理操作，仅商家管理员；成员 actor 不再沿用 MVP guardActor）且不产生批次/审计', !sr.ok && sr.error.code === 'CHANNEL_FORBIDDEN' && api.getMerchantDashboard(A, A).data.settlementBatches.length === 0);
 sr = api.settleRebates(A, null, { actor: B });
 check('B 商家调用 A 的 settleRebates → CHANNEL_FORBIDDEN', !sr.ok && sr.error.code === 'CHANNEL_FORBIDDEN');
 
@@ -450,7 +450,9 @@ rv = api.reviewReferralRequest(A, reqBackId, { approve: true, actor: A, now: T2 
 check('审批时商家已手动改绑为同一推荐人：幂等通过不改绑（terminated 为空、返回现有 active 关系、effectiveFrom 仍为手动改绑时刻 T2+200）', manual.ok && rv.ok && rv.data.approved === true && rv.data.terminated.length === 0 && rv.data.referral.referrerMemberId === 'u-alice' && rv.data.referral.effectiveFrom === T2 + 200 && rv.data.referral.id === manual.data.referral.id && rv.data.request.status === 'approved');
 check('幂等通过后 Bob 仍仅 1 条 active 推荐关系（u-alice）', (() => { const rs = api.getMerchantDashboard(A, A).data.referrals.filter((r) => r.referredMemberId === 'u-bob' && r.status === 'active'); return rs.length === 1 && rs[0].referrerMemberId === 'u-alice'; })());
 rv = api.reviewReferralRequest(A, reqCarol2.id, { approve: true, now: T2 + 400 });
-check('省略 actor 审核默认商家身份：Carol 申请 rrq-3 通过 → 绑定 u-alice（Carol 原无推荐人）、referral.effectiveFrom=T2+400', rv.ok && rv.data.approved === true && rv.data.referral.referrerMemberId === 'u-alice' && rv.data.referral.referredMemberId === 'u-carol' && rv.data.referral.effectiveFrom === T2 + 400 && api.getMemberDashboard(A, 'u-carol').data.currentReferrerMemberId === 'u-alice');
+check('省略 actor 审核不再默认商家身份：→ CHANNEL_FORBIDDEN（P1 修复），申请保持 pending 未被处理', !rv.ok && rv.error.code === 'CHANNEL_FORBIDDEN' && api.getMerchantDashboard(A, A).data.referralRequests.find((r) => r.id === reqCarol2.id).status === 'pending');
+rv = api.reviewReferralRequest(A, reqCarol2.id, { approve: true, actor: A, now: T2 + 400 });
+check('显式商家管理员 actor A 审核：Carol 申请 rrq-3 通过 → 绑定 u-alice（Carol 原无推荐人）、referral.effectiveFrom=T2+400', rv.ok && rv.data.approved === true && rv.data.referral.referrerMemberId === 'u-alice' && rv.data.referral.referredMemberId === 'u-carol' && rv.data.referral.effectiveFrom === T2 + 400 && api.getMemberDashboard(A, 'u-carol').data.currentReferrerMemberId === 'u-alice');
 
 rq = api.requestReferralChange({ merchantId: B, memberId: 'u-bob', requestedReferrerMemberId: 'u-carol', reason: 'B 商家申请变更', actor: 'u-bob' });
 const reqB = rq.ok ? rq.data.request : null;

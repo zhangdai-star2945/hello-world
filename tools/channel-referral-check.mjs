@@ -56,7 +56,7 @@ r = api.applyMember({ merchantId: A, subjectType: 'user', subjectId: 'u-grace2',
 check('申请指定 pending 成员为推荐人 → REFERRAL_REFERRER_INVALID', !r.ok && r.error.code === 'REFERRAL_REFERRER_INVALID', r.error && r.error.code);
 r = api.resolvePurchasePrice(A, 'p-a1', graceId);
 check('pending 成员不能按渠道价采购 → CHANNEL_MEMBER_INACTIVE', !r.ok && r.error.code === 'CHANNEL_MEMBER_INACTIVE', r.error && r.error.code);
-r = api.createChannelOrder({ merchantId: A, memberId: graceId, items: [{ productId: 'p-a1', qty: 1 }] });
+r = api.createChannelOrder({ merchantId: A, memberId: graceId, items: [{ productId: 'p-a1', qty: 1 }], actor: graceId });
 check('pending 成员创建渠道单 → 拒绝（状态/权限）', !r.ok, 'ok?!');
 const auditBefore = api.getMerchantDashboard(A, A).data.audit.length;
 r = api.reviewApplication(A, graceId, { approve: true, permissions: { purchasePermission: true, referralPermission: true }, levelId: 'lv-a-silver', actor: A });
@@ -75,7 +75,7 @@ check('被拒 terminated 后允许重新申请（不属 pending/active 重复）
 // 状态 paused/terminated/active
 r = api.setMemberStatus(A, graceId, 'paused', { reason: '违规暂停', actor: A });
 check('暂停成员 active→paused，记录原因/审计；成员历史保留（推荐关系记录仍 active）', r.ok && r.data.member.status === 'paused' && r.data.member.statusReason === '违规暂停' && api.getMerchantDashboard(A, A).data.audit.some((x) => x.action === 'member.pause' && x.target === graceId && x.detail.reason === '违规暂停'));
-check('paused 成员不能采购（resolvePurchasePrice / createChannelOrder 均拒绝）', api.resolvePurchasePrice(A, 'p-a1', graceId).error.code === 'CHANNEL_MEMBER_INACTIVE' && api.createChannelOrder({ merchantId: A, memberId: graceId, items: [{ productId: 'p-a1', qty: 1 }] }).ok === false);
+check('paused 成员不能采购（resolvePurchasePrice / createChannelOrder 均拒绝）', api.resolvePurchasePrice(A, 'p-a1', graceId).error.code === 'CHANNEL_MEMBER_INACTIVE' && api.createChannelOrder({ merchantId: A, memberId: graceId, items: [{ productId: 'p-a1', qty: 1 }], actor: graceId }).ok === false);
 r = api.setMemberStatus(A, graceId, 'active', { actor: A });
 check('恢复成员 paused→active；推荐关系与历史保留', r.ok && r.data.member.status === 'active' && api.getMemberDashboard(A, graceId).data.identity.referrerMemberId === 'u-alice');
 r = api.setMemberStatus(A, graceId, 'terminated', { reason: '终止合作', actor: A });
@@ -95,7 +95,7 @@ r = api.setChannelEnabled(A, false, A);
 check('setChannelEnabled(false)：写审计；历史仪表盘/成员中心仍可查询', r.ok && r.data.merchant.channelEnabled === false && api.getMerchantDashboard(A, A).ok && api.getMemberDashboard(A, 'u-alice').ok && api.getMerchantDashboard(A, A).data.audit.some((x) => x.action === 'channel.disabled' && x.merchantId === A));
 r = api.applyMember({ merchantId: A, subjectType: 'user', subjectId: 'u-blocked', memberType: 'personal', name: '停用期间申请', requestedPermissions: { purchase: true } });
 check('渠道停用：新成员申请 → CHANNEL_DISABLED', !r.ok && r.error.code === 'CHANNEL_DISABLED', r.error && r.error.code);
-check('渠道停用：新采购（resolvePrice/createChannelOrder）→ CHANNEL_DISABLED', api.resolvePurchasePrice(A, 'p-a1', 'u-bob').error.code === 'CHANNEL_DISABLED' && api.createChannelOrder({ merchantId: A, memberId: 'u-bob', items: [{ productId: 'p-a1', qty: 1 }] }).error.code === 'CHANNEL_DISABLED');
+check('渠道停用：新采购（resolvePrice/createChannelOrder）→ CHANNEL_DISABLED', api.resolvePurchasePrice(A, 'p-a1', 'u-bob').error.code === 'CHANNEL_DISABLED' && api.createChannelOrder({ merchantId: A, memberId: 'u-bob', items: [{ productId: 'p-a1', qty: 1 }], actor: 'u-bob' }).error.code === 'CHANNEL_DISABLED');
 check('渠道停用：B 商家不受影响（隔离）', api.resolvePurchasePrice(B, 'p-b1', 'u-bob').ok === true);
 r = api.setChannelEnabled(A, true, A);
 check('重新启用渠道 → 审计 channel.enabled；恢复采购', r.ok && r.data.merchant.channelEnabled === true && api.getMerchantDashboard(A, A).data.audit.some((x) => x.action === 'channel.enabled'));
@@ -111,7 +111,7 @@ check('editLevel 改名并写审计 level.edit；原等级价仍生效', rr.ok &
 rr = api.createLevel(A, { name: '钻石渠道', code: 'DIAMOND', purchasePriceRules: { 'p-a3': 1600 }, rebateRateBp: 350, actor: A });
 check('createLevel 新建自定义等级（含等级价/返点），并同步等级价/等级返点规则 priority 20；ruleVersion 递增', rr.ok && rr.data.level.status === 'active' && api.getMerchantDashboard(A, A).data.priceRules.some((x) => x.levelId === rr.data.level.id && x.productId === 'p-a3' && x.priceCents === 1600 && x.priority === 20) && api.getMerchantDashboard(A, A).data.rebateRules.some((x) => x.levelId === rr.data.level.id && x.rebateRateBp === 350 && x.ruleVersion > 4), rr.error && rr.error.message);
 const diamondId = rr.ok ? rr.data.level.id : '';
-rr = api.createLevel(A, { name: '钻石渠道', code: 'DIAMOND2' });
+rr = api.createLevel(A, { name: '钻石渠道', code: 'DIAMOND2', actor: A });
 check('同商家等级名称重复 → CHANNEL_LEVEL_DUPLICATE', !rr.ok && rr.error.code === 'CHANNEL_LEVEL_DUPLICATE');
 rr = api.assignMemberLevel(A, 'u-bob', 'lv-a-gold', A);
 check('人工指派等级 Bob 银→金（写审计 member.level.assign from/to）；只影响未来新单', rr.ok && rr.data.member.levelId === 'lv-a-gold' && api.resolvePurchasePrice(A, 'p-a2', 'u-bob').data.priceCents === 4600 && api.getMerchantDashboard(A, A).data.audit.some((x) => x.action === 'member.level.assign' && x.target === 'u-bob' && x.detail.from === 'lv-a-silver' && x.detail.to === 'lv-a-gold'));
@@ -236,7 +236,7 @@ const vBefore = api.getChannelStateSnapshot().data.merchants[A].rebateRuleVersio
 r = api.setMemberSpecialRebateRate(A, 'u-bob', 460, A);
 check('再次更新 Bob 特殊返点 450→460：同一规则 ruleVersion 商家级单调 +1（460 立即生效，旧版仅历史快照保留）', r.ok && r.data.rule.rebateRateBp === 460 && r.data.rule.ruleVersion === vBefore + 1 && api.resolveRebateRate(A, 'u-bob').data.rateBp === 460 && api.resolveRebateRate(A, 'u-bob').data.ruleVersion === vBefore + 1);
 let rawRebateRes = api.setRebateRule({ merchantId: A, rebateRateBp: 320, actor: A });
-check('setRebateRule 商家默认（priority 10）：更新默认规则 300→320，ruleVersion 继续单调 +1；priority 自定义/双 key 被拒', rawRebateRes.ok && rawRebateRes.data.rule.rebateRateBp === 320 && rawRebateRes.data.rule.ruleVersion === vBefore + 2 && api.getMerchantDashboard(A, A).data.audit.some((x) => x.action === 'rebateRule.update' && x.target === rawRebateRes.data.rule.id) && api.setRebateRule({ merchantId: A, rebateRateBp: 300, priority: 5 }).error.code === 'CHANNEL_RULE_PRIORITY_FIXED' && api.setRebateRule({ merchantId: A, rebateRateBp: 300, levelId: 'lv-a-silver', memberId: 'u-bob' }).ok === false);
+check('setRebateRule 商家默认（priority 10）：更新默认规则 300→320，ruleVersion 继续单调 +1；priority 自定义/双 key 被拒', rawRebateRes.ok && rawRebateRes.data.rule.rebateRateBp === 320 && rawRebateRes.data.rule.ruleVersion === vBefore + 2 && api.getMerchantDashboard(A, A).data.audit.some((x) => x.action === 'rebateRule.update' && x.target === rawRebateRes.data.rule.id) && api.setRebateRule({ merchantId: A, rebateRateBp: 300, priority: 5, actor: A }).error.code === 'CHANNEL_RULE_PRIORITY_FIXED' && api.setRebateRule({ merchantId: A, rebateRateBp: 300, levelId: 'lv-a-silver', memberId: 'u-bob', actor: A }).ok === false);
 // 未来生效窗口：新增 Bob 特殊规则（不同窗口 → 新规则，高版本）
 const tr0 = now(); const futureFrom = tr0 + 100000; const futureTo = tr0 + 200000;
 let futureRule = api.setRebateRule({ merchantId: A, memberId: 'u-bob', rebateRateBp: 600, effectiveFrom: futureFrom, effectiveTo: futureTo, actor: A });
@@ -323,7 +323,7 @@ r = api.createChannelOrder({ merchantId: A, memberId: 'u-carol', items: [{ produ
 check('企业成员 Carol 未带 operatorUserId 下单 → CHANNEL_OPERATOR_REQUIRED', !r.ok && r.error.code === 'CHANNEL_OPERATOR_REQUIRED', r.error && r.error.code);
 r = api.createChannelOrder({ merchantId: A, memberId: 'u-carol', operatorUserId: 'u-op3', items: [{ productId: 'p-a1', qty: 1 }], actor: 'u-op3' });
 check('操作员 u-op3 仅 referral 权限（无 purchase）→ CHANNEL_OPERATOR_FORBIDDEN', !r.ok && r.error.code === 'CHANNEL_OPERATOR_FORBIDDEN', r.error && r.error.code);
-r = api.createChannelOrder({ merchantId: A, memberId: 'u-carol', operatorUserId: 'u-nobody', items: [{ productId: 'p-a1', qty: 1 }] });
+r = api.createChannelOrder({ merchantId: A, memberId: 'u-carol', operatorUserId: 'u-nobody', items: [{ productId: 'p-a1', qty: 1 }], actor: 'u-op1' });
 check('不存在的操作员 → CHANNEL_OPERATOR_REQUIRED', !r.ok && r.error.code === 'CHANNEL_OPERATOR_REQUIRED');
 r = api.createChannelOrder({ merchantId: A, memberId: 'u-carol', operatorUserId: 'u-op1', items: [{ productId: 'p-a1', qty: 1 }], actor: 'u-op1' });
 const carolOrder1 = r.ok ? r.data.order : null;
@@ -384,7 +384,7 @@ check('超额退款：剩余净额 565，申请 600 → CHANNEL_REFUND_EXCEEDS�
 rf = api.refundOrder(erinOrder.id, { refundId: 'RF-OVER-QTY', type: 'partial', lines: [{ lineId: 'L1', qty: 2 }], actor: A });
 check('超额数量退款（原数量 1，申请 2）→ CHANNEL_REFUND_EXCEEDS', !rf.ok && rf.error.code === 'CHANNEL_REFUND_EXCEEDS');
 rf = api.refundOrder(erinOrder.id, { refundId: 'RF-NO-LINES', type: 'partial', lines: [], actor: A });
-check('部分退款行空 → 拒绝 CHANNEL_REFUND_INVALID；非法退款类型 → 拒绝', !rf.ok && rf.error.code === 'CHANNEL_REFUND_INVALID' && api.refundOrder(erinOrder.id, { refundId: 'RF-BADTYPE', type: 'half', lines: [{ lineId: 'L1', qty: 1 }] }).ok === false);
+check('部分退款行空 → 拒绝 CHANNEL_REFUND_INVALID；非法退款类型 → 拒绝', !rf.ok && rf.error.code === 'CHANNEL_REFUND_INVALID' && api.refundOrder(erinOrder.id, { refundId: 'RF-BADTYPE', type: 'half', lines: [{ lineId: 'L1', qty: 1 }], actor: A }).ok === false);
 rf = api.refundOrder(erinOrder.id, { refundId: 'RF-ERIN-REST', type: 'full', reason: '全额退剩余', actor: A });
 erinRebatesNow = api.getMerchantDashboard(A, A).data.rebates.filter((x) => x.orderId === erinOrder.id);
 check('全额退（剩余净额 565）：refundedExcluded=500、reversal=15（累计 30=原返点上限）；订单 refunded；原已结算记录仍 settled、amount=30、reversedCents=30；追加第 2 条负向 -15、recoveryReceivable=true', rf.ok && rf.data.orderStatus === 'refunded' && rf.data.refund.lineRefunds[0].grossCents === 565 && rf.data.refund.lineRefunds[0].reversalCents === 15 && (() => { const orig = erinRebatesNow.find((x) => x.id === erinRebateId); const revs = erinRebatesNow.filter((x) => x.type === 'reversal'); return orig.status === 'settled' && orig.amountCents === 30 && orig.reversedCents === 30 && revs.length === 2 && revs.every((x) => x.recoveryReceivable === true && x.status === 'reversed') && revs.reduce((s, x) => s + Math.abs(x.amountCents), 0) === 30 && orig.reversedCents <= orig.amountCents; })(), JSON.stringify({ st: rf.ok && rf.data.orderStatus, revs: erinRebatesNow.filter((x) => x.type === 'reversal').map((x) => [x.amountCents, x.recoveryReceivable]) }));
