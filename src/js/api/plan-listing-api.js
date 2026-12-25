@@ -9,7 +9,8 @@ import { local } from './storage.js';
 import { currentUser } from './bounty-store.js';
 import { nowMs } from '../governance/clock.js';
 import { classifyCategory, GOVERNANCE_POLICY, HOLIDAYS } from '../governance/policy.js';
-import { STORAGE_KEYS } from '../core/constants.js';
+import { ERROR_CODES, STORAGE_KEYS } from '../core/constants.js';
+import { sanitizeListingImages, validateListingMediaDraft } from '../core/listing-media.js';
 import { adjustEnterpriseCredit, checkBuyerRisk, flagBuyerRiskReview, getEnterpriseProfile, recordDeal as recordGovernanceDeal, recordMerchantPenalty } from './governance-api.js';
 
 export const PL_KEYS = {
@@ -47,7 +48,7 @@ const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
 const intOf = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : NaN; };
 const read = (key, fallback) => { const v = local.get(key, fallback); return v === null || v === undefined ? fallback : v; };
-const write = (key, value) => { local.set(key, value); return value; };
+const write = (key, value) => local.set(key, value);
 const yuan = (cents) => '¥' + (Number(cents || 0) / 100).toFixed(2);
 const nowOr = (atMs) => (Number.isFinite(Number(atMs)) ? Number(atMs) : nowMs());
 export { yuan };
@@ -123,7 +124,7 @@ export function computeSubsidyCents(plannedPriceCents, launchPriceCents, qty, op
 export function monthKeyOf(ms) { const d = new Date(Number(ms) + 8 * HOUR_MS); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); }
 
 function readListings() { const list = read(PL_KEYS.listings, []); return Array.isArray(list) ? list : []; }
-function writeListings(list) { write(PL_KEYS.listings, list); }
+function writeListings(list) { return write(PL_KEYS.listings, list); }
 function readVotes() { const m = read(PL_KEYS.votes, {}); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; }
 function readPreorders() { const l = read(PL_KEYS.preorders, []); return Array.isArray(l) ? l : []; }
 function readNotices() { const l = read(PL_KEYS.notices, []); return Array.isArray(l) ? l : []; }
@@ -296,6 +297,11 @@ export function createListing(payload = {}) {
   if (cls.essential && marginBp > GOVERNANCE_POLICY.necessityMarginCapBp) {
     return fail('PL_LISTING_MARGIN_CAP', '生活必需品（' + cls.label + '）预估毛利率不得超过 ' + (GOVERNANCE_POLICY.necessityMarginCapBp / 100) + '%（当前 ' + (marginBp / 100).toFixed(1) + '%，预计上架价 ' + yuan(plannedPriceCents) + '，预估成本 ' + yuan(costCents) + '）', { field: 'plannedPriceCents' });
   }
+  // 计划上架：含税声明（仅展示，不改价格/不重算税费，默认不含税）+ 本地图片（最多 6 张、单张 ≤500KB、JPG/PNG/WEBP）
+  const mediaError = validateListingMediaDraft({ taxIncluded: payload.taxIncluded, images: payload.images });
+  if (mediaError) return fail('PL_INVALID', mediaError.message, { field: mediaError.field });
+  const taxIncluded = payload.taxIncluded === true;
+  const images = sanitizeListingImages(payload.images);
   const listings = readListings();
   const existingProduct = String(payload.productId || '').trim();
   let productId = existingProduct;
@@ -312,13 +318,19 @@ export function createListing(payload = {}) {
     plannedPriceCents, costCents, marginBp, essential: cls.essential, depositRateBp,
     costProof, costVerified: false, costVerifiedAt: null, costVerifiedBy: null, costVerifiedByName: '',
     targetVotes, targetIntentQty, warmupDeadline, expectedLaunchDate,
+    taxIncluded, images,
     status: LISTING_STATUS.warming, thresholdReachedAt: null, confirmDeadline: null,
     expiredAt: null, graceUntil: null, launchedAt: null, launchPriceCents: null, endedAt: null, endReason: '',
     peakVotes: 0, peakIntentQty: 0, everReached: false,
     extensions: [], merchantId: user.id, merchantName: user.nickname || '', createdAt: now, updatedAt: now,
     demo: true,
   };
-  writeListings(listings.concat([listing]));
+  const wrote = writeListings(listings.concat([listing]));
+  if (wrote === false && local.persistent) {
+    // 回滚内存降级区：失败后列表仍为旧数据，不出现未持久化的幽灵计划上架
+    writeListings(listings);
+    return fail(ERROR_CODES.QUOTA_EXCEEDED, '本机存储空间不足，计划上架（含图片）未能保存；请减少图片数量或清理演示数据后重试', { field: 'images' });
+  }
   pushNotice(user.id, id, 'listing-created', '已创建计划上架「' + title + '」（未发售 · 预热中）；双门槛：投票 ' + targetVotes + ' 人 且 采购意愿 ' + targetIntentQty + ' ' + unit + '；定金比例 ' + (depositRateBp / 100) + '%；预热截止 ' + new Date(warmupDeadline).toLocaleString() + '。全部为演示数据，不真实收款。', now);
   return ok({ listing: viewOf(listing, now) });
 }

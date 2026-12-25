@@ -11,6 +11,11 @@ import api from './api/mock-api.js';
 import planApi from './api/plan-api.js';
 import productionApi from './api/production-api.js';
 import productAdminApi from './api/product-admin-api.js';
+import costAuditApi from './api/cost-audit-api.js';
+// R5(2) 第二轮纠偏：售后 SLA 定时执行器（本地仅页面打开时运行；生产部署需服务端调度）
+import { startSlaWatch } from './api/sla-watch.js';
+// R5 需求履约 SLA 定时执行器（listed→交付→验收/争议；本地页面打开时运行，生产需服务端调度）
+import { startDemandSlaWatch } from './api/demand-fulfillment-api.js';
 import { store } from './store.js';
 import { router } from './router.js';
 import header from './components/header.js';
@@ -37,8 +42,12 @@ const PAGE_LOADERS = {
   planEdit: () => import('./pages/plan-editor.js'),
   // CR-04 生产端
   factory: () => import('./pages/factory.js'),
+  // 制度C 零售履约与售后（工厂 / 商家工作台）
+  fulfillment: () => import('./pages/fulfillment.js'),
   // CR-05 B 端商品管理
   productsAdmin: () => import('./pages/products-admin.js'),
+  // 平台成本监督 · 演示（平台演示身份；路由见 ROUTE_TABLE costSupervision）
+  costSupervision: () => import('./pages/cost-supervision.js'),
   // D1 需求悬赏单
   demands: () => import('./pages/demands.js'),
   demandNew: () => import('./pages/demand-new.js'),
@@ -50,6 +59,10 @@ const PAGE_LOADERS = {
   publishIdle: () => import('./pages/publish-idle.js'),
   // 渠道与推荐返点（路由由 router.js FEATURE_ROUTES 追加；加载表登记避免孤儿页面）
   channel: () => import('./pages/channel.js'),
+  // 运筹节拍 · 影子计划看板（CadenceQuota v1）
+  cadence: () => import('./pages/cadence.js'),
+  // 支付方式选择（演示）：购物车提交订单后进入，确认后仅调用一次 createOrder
+  payment: () => import('./pages/payment.js'),
   notFound: () => import('./pages/not-found.js'),
 };
 
@@ -172,6 +185,8 @@ function bindGlobalErrors() {
 
 async function boot() {
   const placeholder = qs('#boot-placeholder');
+  let slaWatchHandle = null;
+  let demandSlaWatchHandle = null;
 
   // 1. 种子化（首次运行写入 12 条商品与演示账号）并恢复会话
   try {
@@ -190,7 +205,7 @@ async function boot() {
     outlet: () => qs('#view'),
     resolveSession,
     // 页面通过 ctx.store 访问应用状态（未注入时所有登录态判断都会退化为「未登录」）
-    context: { store, toast, modal, api, planApi, productionApi, productAdminApi },
+    context: { store, toast, modal, api, planApi, productionApi, productAdminApi, costAuditApi },
     onGuard: (resolved) => {
       if (resolved.toast) toast.show(resolved.toast.message, { type: resolved.toast.type });
     },
@@ -207,6 +222,8 @@ async function boot() {
     renderShell();
     // 登录态变化后顺手校正定期购角标（登出会由 clearSession 归零）
     void store.refreshPlanBadge();
+    // R5(2)：登录 / 恢复会话 / 登出时补扫一次售后 SLA（幂等；异常由 watcher 内部吞掉）
+    try { slaWatchHandle?.scanNow?.('session'); } catch (error) { /* 旁路：忽略 */ }
   });
   store.select((state) => state.cartCount, () => renderShell());
   store.select((state) => state.user, () => renderShell());
@@ -227,6 +244,19 @@ async function boot() {
   // 6. CR-03 定期购：惰性触发（项目没有后台定时器，采用「打开应用时补跑到期任务」）
   //    只在已登录且不在定期购页面时静默执行，结果通过角标与 toast 反馈。
   void runPlanTick();
+
+  // 7. R5(2) 售后 SLA 定时执行：立即扫一次 + 每 60s 扫一次；visibilitychange / pageshow / online / 登录恢复时补扫。
+  //    幂等（状态机 + 副作用 guard）；本地仅在页面打开时运行，生产环境需要服务端 cron / 消息队列调度（见报告）。
+  try {
+    slaWatchHandle = startSlaWatch({ intervalMs: 60000 });
+  } catch (error) {
+    console.warn('[sxg] SLA watcher 启动失败（已忽略）：', error);
+  }
+  try {
+    demandSlaWatchHandle = startDemandSlaWatch({ intervalMs: 60000 });
+  } catch (error) {
+    console.warn('[sxg] 需求履约 SLA watcher 启动失败（已忽略）：', error);
+  }
 }
 
 /**

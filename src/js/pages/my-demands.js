@@ -13,7 +13,7 @@ import modal from '../components/modal.js';
 import { formatCents } from '../core/money.js';
 import { formatDate } from './demands.js';
 import { DEMAND_STATUS } from '../core/demand-bounty.js';
-import { DEMAND_UNITS } from '../core/demand-constants.js';
+import { DEMAND_UNITS, FULFILLMENT_STATUS, FULFILLMENT_STATUS_LABEL } from '../core/demand-constants.js';
 import demandDraftsApi from '../api/demand-drafts-api.js';
 import identityBanner from '../components/identity-banner.js';
 import identityApi from '../api/identity-api.js';
@@ -26,6 +26,8 @@ const yuanToCentsStrict = (text) => {
 };
 
 const TONE_OF = (status) => {
+  if (status === DEMAND_STATUS.completed) return 'success';
+  if (status === DEMAND_STATUS.disputed) return 'warning';
   if (status === DEMAND_STATUS.listed) return 'success';
   if (status === DEMAND_STATUS.agreed || status === DEMAND_STATUS.pendingCert) return 'warning';
   if (status === DEMAND_STATUS.rejected || status === DEMAND_STATUS.canceled || status === DEMAND_STATUS.expired) return 'muted';
@@ -190,6 +192,7 @@ export function mount(el) {
       return;
     }
     result.data.list.forEach((item) => {
+      const nextStep = bountyApi.getDemandNextStep(item, { now: Date.now() });
       host.appendChild(
         h(
           'article',
@@ -198,7 +201,8 @@ export function mount(el) {
             h('h3', { class: 'demand-card__title' }, item.title),
             h('div', { class: 'demand-card__badges' },
               h('span', { class: 'tag tag--' + (item.demandType === 'enterprise' ? 'info' : 'muted'), 'data-role': 'demand-type-badge' }, item.demandType === 'enterprise' ? '企业采购' : '个人需求'),
-              h('span', { class: 'tag tag--' + TONE_OF(item.displayStatus), 'data-role': 'demand-status' }, item.displayStatusLabel))),
+              h('span', { class: 'tag tag--' + TONE_OF(item.displayStatus), 'data-role': 'demand-status' }, item.displayStatusLabel),
+              h('span', { class: 'tag tag--' + (nextStep.terminal ? 'muted' : (nextStep.urgency === 'overdue' ? 'warning' : 'info')), 'data-role': 'my-next-step-badge', 'data-next-role': nextStep.role, 'data-next-action': nextStep.action, 'style': 'white-space:normal;line-height:1.4;' }, nextStep.terminal ? '无待办' : ('下一步：' + nextStep.roleLabel + ' · ' + nextStep.actionLabel)))),
           item.demandType === 'enterprise' && item.enterpriseSummary
             ? h('p', { class: 'demand-card__meta', 'data-role': 'enterprise-summary' }, (item.enterpriseSummary.enterpriseName || '企业采购') + '（已认证 · 演示）｜执行标准 ' + item.enterpriseSummary.standardLabel + ' ' + item.enterpriseSummary.standardNo + ' ｜ 硬性参数 ' + item.enterpriseSummary.hardParamCount + ' 项 ｜ 报价截止 ' + formatDate(item.enterpriseSummary.quoteDeadline) + ' ｜ 交期 ' + (item.enterpriseSummary.expectedDate || '—'))
             : null,
@@ -207,6 +211,19 @@ export function mount(el) {
           h('p', { class: 'demand-card__meta', 'data-role': 'demand-claims' },
             '发布 ' + formatDate(item.createdAt) + ' · 有效期至 ' + formatDate(item.expiresAt)),
           h('p', { class: 'demand-card__meta', 'data-role': 'demand-bids' }, countText(item)),
+          (() => {
+            const f = item.fulfillment;
+            const hasFlow = f || [DEMAND_STATUS.listed, DEMAND_STATUS.completed, DEMAND_STATUS.disputed].indexOf(item.displayStatus) >= 0;
+            if (!hasFlow) return null;
+            const st = f && f.status ? f.status : FULFILLMENT_STATUS.pendingDelivery;
+            const label = FULFILLMENT_STATUS_LABEL[st] || st;
+            const due = f && f.dueAt ? ' · 交付截止 ' + new Date(f.dueAt).toLocaleString('zh-CN') : '';
+            const logistics = f && f.carrier ? ' · ' + f.carrier + ' ' + (f.trackingNo || '') : '';
+            return h('p', { class: 'demand-card__meta', 'data-role': 'my-demand-fulfillment', style: 'white-space:normal;line-height:1.5;' },
+              '履约进度：待上架 → 已上架待交付 → 已交付待验收 → 已完成/争议 ｜ 当前：' + label + due + logistics + '（进入详情可查看步骤条/验收/异议）');
+          })(),
+          h('p', { class: 'demand-card__meta', 'data-role': 'my-next-step', 'data-next-role': nextStep.role, 'data-next-action': nextStep.action, 'data-next-urgency': nextStep.urgency, style: 'white-space:normal;line-height:1.5;' },
+            '下一步行动：' + nextStep.title + (nextStep.terminal ? '' : ' ｜ ' + nextStep.hint)),
           item.needsNudge
             ? h('p', { class: 'demand-card__nudge', 'data-role': 'demand-nudge' },
               '⚠ 该需求暂无企业响应，建议调整：适当上调期望单价、延长挂单期，或检查品类与数量是否合理。')

@@ -151,7 +151,7 @@ it('A5 bootstrap 在污染存储上仍能重建目录与演示账号（RUL-08）
   assert.equal(result.seeded, true, '首次/污染后应重新种子化');
   const products = local.get(C.STORAGE_KEYS.products, []);
   const users = local.get(C.STORAGE_KEYS.users, []);
-  assert.equal(products.length, 26, '商品应为 26 条（旧 18 + task-81 工业品 8），实际 ' + products.length);
+  assert.equal(products.length, 32, '商品应为 32 条（旧 18 + task-81 工业品 8 + 2026-12-24 新增两类 6），实际 ' + products.length);
   // CR-04 后演示账号共 3 个（2 个买家 + 1 个生产经理 13700137000，见 mock-api.js DEMO_ACCOUNTS）；
   // 与 validate.mjs:852 的官方口径一致。原期望 2 为 CR-04 之前的旧值（2026-12-13 订正）。
   assert.equal(users.length, 3, '演示账号应为 3 个（2 买家 + 1 生产经理，CR-04），实际 ' + users.length);

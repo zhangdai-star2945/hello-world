@@ -13,6 +13,9 @@ export const DEMAND_STATUS = {
   agreed: 'agreed',
   pendingCert: 'pending-cert',
   listed: 'listed',
+  /** R5：listed 后交付/验收闭环终态 */
+  completed: 'completed',
+  disputed: 'disputed',
   rejected: 'rejected',
   canceled: 'canceled',
   expired: 'expired',
@@ -25,9 +28,47 @@ export const DEMAND_STATUS_LABEL = {
   agreed: '已达成',
   'pending-cert': '待上传证明',
   listed: '已上架',
+  completed: '已完成',
+  disputed: '争议中',
   rejected: '已驳回',
   canceled: '已取消',
   expired: '已过期',
+};
+
+/** R5：履约子状态（demand.fulfillment.status），与悬赏单主状态解耦、向后兼容旧 listed 记录 */
+export const FULFILLMENT_STATUS = {
+  pendingDelivery: 'pending-delivery',
+  delivered: 'delivered',
+  completed: 'completed',
+  disputed: 'disputed',
+  /** 争议裁定买方胜诉：全额退回/台账价格作废（演示） */
+  refunded: 'refunded',
+  /** 供方超时未交付，买方无责取消 */
+  canceledOverdue: 'canceled-overdue',
+};
+
+export const FULFILLMENT_STATUS_LABEL = {
+  'pending-delivery': '已上架 · 待供方交付',
+  delivered: '已交付 · 待买方验收',
+  completed: '已完成（验收通过）',
+  disputed: '争议中 · 待平台复核',
+  refunded: '争议裁定：买方胜诉 · 已退款（演示）',
+  'canceled-overdue': '超时未交付 · 已按买方无责取消',
+};
+
+/** R5 可配置履约/SLA 参数（演示：本地时钟/扫描；不真实退款/扣款） */
+export const DEMAND_FULFILLMENT_POLICY = {
+  deliveryDueDays: 7,
+  autoAcceptDays: 7,
+  /** 供方超时未交付延迟违约：信用扣分（演示） */
+  overdueSupplierCreditPenalty: 10,
+  /** 平台裁定买方胜诉（交付争议供方违约）：信用扣分（演示） */
+  buyerWinSupplierCreditPenalty: 15,
+  carrierMax: 30,
+  trackingNoMax: 60,
+  noteMax: 200,
+  disputeReasonMax: 300,
+  slaIntervalMs: 60000,
 };
 
 /**
@@ -87,7 +128,9 @@ export const DEMAND_TRANSITIONS = {
   negotiating: ['agreed', 'rejected', 'canceled', 'expired'],
   agreed: ['pending-cert', 'canceled', 'expired'],
   'pending-cert': ['listed', 'rejected', 'canceled', 'expired'],
-  listed: [],
+  listed: ['completed', 'disputed', 'canceled'],
+  disputed: ['completed', 'canceled'],
+  completed: [],
   rejected: [],
   canceled: [],
   expired: [],
@@ -159,7 +202,7 @@ export const DEMAND_LIMITS = {
 export const DEMAND_UNITS = ['件', '箱', '斤', 'kg', '盒', '袋'];
 
 /** 状态是否还能被认领/取消（终态集合） */
-export const TERMINAL_STATUS = ['canceled', 'expired', 'rejected', 'listed'];
+export const TERMINAL_STATUS = ['canceled', 'expired', 'rejected', 'listed', 'completed', 'disputed'];
 
 /** 允许新企业认领的状态：open / claimed / negotiating（多家竞争：被认领后其他企业仍可提案） */
 export const CLAIMABLE_STATUS = [DEMAND_STATUS.open, DEMAND_STATUS.claimed, DEMAND_STATUS.negotiating];
@@ -173,6 +216,9 @@ export const DEMO_REVIEWER_NOTE = '演示环境：审核由生产经理兼任（
 export default {
   DEMAND_STATUS,
   DEMAND_STATUS_LABEL,
+  FULFILLMENT_STATUS,
+  FULFILLMENT_STATUS_LABEL,
+  DEMAND_FULFILLMENT_POLICY,
   CLAIM_STATUS,
   CLAIM_STATUS_LABEL,
   PROPOSAL_STATUS,

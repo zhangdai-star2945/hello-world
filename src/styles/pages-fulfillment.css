@@ -1,0 +1,1170 @@
+/* ==========================================================================
+ * pages-fulfillment.css —— 制度C：零售订单履约 + 售后闭环 + 通知（买家订单页扩展 + 工厂履约台）
+ * 覆盖：pages/orders.js 的售后 / 通知扩展、pages/fulfillment.js、pages/factory.js 入口条
+ * 约定：只新增本文件与独立类名（after-sale-* / orders-notifications* / fulfillment-* / factory-fulfill-entry），
+ *       不改既有页面族样式；移动优先、断点只写 min-width；复用 tokens.css 令牌。
+ * ========================================================================== */
+
+/* 状态标签：已退款（ORDER_STATUS_TONE.refunded = 'danger'） */
+.tag--danger {
+  background: #fde8e8;
+  color: #b42318;
+}
+
+@keyframes sxg-flash {
+  0% { box-shadow: 0 0 0 3px rgba(34, 150, 122, 0.45); }
+  100% { box-shadow: var(--shadow-1); }
+}
+.order-card.is-flash,
+.fulfillment-card.is-flash {
+  animation: sxg-flash 1.6s ease-out 1;
+}
+
+/* ============================== 买家订单页：通知条 ============================== */
+
+.orders-notifications {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-brand-100, #d8eee7);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, var(--color-brand-50, #f1faf7), var(--color-surface, #fff));
+  box-shadow: var(--shadow-1);
+}
+
+.orders-notifications[hidden] { display: none; }
+
+.orders-notifications__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.orders-notifications__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.orders-notifications__label {
+  font-weight: var(--weight-semibold, 600);
+  font-size: var(--font-size-14, 14px);
+  color: var(--color-ink-900, #1c1c22);
+}
+
+.orders-notifications__unread {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.orders-notifications__unread.has-unread {
+  color: #b54708;
+  background: #fef0c7;
+  font-weight: var(--weight-semibold, 600);
+}
+
+.orders-notifications__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.orders-notifications__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 8px);
+  background: rgba(255, 255, 255, 0.65);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.orders-notifications__item:hover { border-color: var(--color-brand-200, #bfe3d8); }
+.orders-notifications__item.is-unread { background: #fff; border-color: var(--color-brand-100, #d8eee7); }
+
+.orders-notifications__dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: transparent;
+}
+.orders-notifications__item.is-unread .orders-notifications__dot { background: var(--color-brand-600, #168a6e); }
+
+.orders-notifications__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.orders-notifications__item-title {
+  font-size: 13px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-900, #1c1c22);
+  overflow-wrap: anywhere;
+}
+
+.orders-notifications__item-body {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-ink-500, #6b6b75);
+  overflow-wrap: anywhere;
+}
+
+.orders-notifications__time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-ink-400, #8a8a94);
+  white-space: nowrap;
+}
+
+.orders-notifications__more {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+/* ============================== 买家订单页：售后徽标 / 面板 / 弹窗表单 ============================== */
+
+.order-card__status-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.order-card__links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.order-card__shipping {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-ink-700, #4a4a52);
+  overflow-wrap: anywhere;
+}
+
+.order-card__after-sale-hint {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: #fff7e6;
+  color: #8a5300;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.order-card__after-sale-hint--done { background: #f2f4f7; color: #475467; }
+.order-card__after-sale-hint--rejected { background: #fef3f2; color: #b42318; }
+
+.after-sale-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: #eef2f6;
+  color: #475467;
+}
+
+.after-sale-badge--pending { background: #fff4e5; color: #b54708; }
+.after-sale-badge--approved { background: #e8f1ff; color: #175cd3; }
+.after-sale-badge--returning { background: #f0ebff; color: #5925dc; }
+.after-sale-badge--refunded { background: #e8f6ee; color: #067647; }
+.after-sale-badge--rejected { background: #fef3f2; color: #b42318; }
+
+.after-sale-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3);
+  border: 1px dashed var(--color-brand-200, #bfe3d8);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--color-brand-50, #f1faf7);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.after-sale-panel[hidden] { display: none; }
+.after-sale-panel p { margin: 0; }
+
+.after-sale-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.after-sale-panel__status {
+  font-size: 12px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-brand-700, #0f6b56);
+}
+
+.after-sale-panel__meta { color: var(--color-ink-500, #6b6b75); font-size: 12px; }
+.after-sale-panel__note { color: #b42318; font-weight: var(--weight-semibold, 600); }
+.after-sale-panel__hint { color: #475467; }
+.after-sale-panel__hint--action { color: #175cd3; font-weight: var(--weight-semibold, 600); }
+
+.after-sale-timeline {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--color-brand-100, #d8eee7);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.after-sale-timeline__item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+.after-sale-timeline__time {
+  flex: 0 0 auto;
+  color: var(--color-ink-400, #8a8a94);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.after-sale-timeline__msg {
+  min-width: 0;
+  color: var(--color-ink-700, #4a4a52);
+  overflow-wrap: anywhere;
+}
+
+.after-sale-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.after-sale-form p { margin: 0; overflow-wrap: anywhere; }
+
+.after-sale-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.after-sale-form__label {
+  font-size: 13px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-900, #1c1c22);
+}
+
+.after-sale-form__textarea {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  line-height: 1.6;
+  box-sizing: border-box;
+}
+
+.after-sale-form__help {
+  color: var(--color-ink-500, #6b6b75);
+  font-size: 12px;
+}
+
+.after-sale-form__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.after-sale-form__chip {
+  border: 1px solid var(--color-border, #e4e4e9);
+  background: var(--color-surface, #fff);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-ink-700, #4a4a52);
+  cursor: pointer;
+}
+
+.after-sale-form__chip:hover { border-color: var(--color-brand-400, #6cc5b0); color: var(--color-brand-700, #0f6b56); }
+
+/* ============================== 工厂 / 商家：履约与售后工作台 ============================== */
+
+.fulfillment-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-bottom: calc(var(--tabbar-h, 56px) + var(--safe-bottom, 0px) + var(--space-6, 32px));
+  min-width: 0;
+}
+
+.fulfillment-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.fulfillment-head__main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fulfillment-head .page__title { margin: 0; }
+
+.fulfillment-lead {
+  margin: 0;
+  color: var(--color-text-muted, #6b6b75);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.fulfillment-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm, 8px);
+  background: #fef3f2;
+  color: #b42318;
+  font-size: 13px;
+}
+.fulfillment-error[hidden] { display: none; }
+
+.fulfillment-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.fulfillment-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #e4e4e9);
+  border-radius: var(--radius-md);
+  background: var(--color-surface, #fff);
+  box-shadow: var(--shadow-1);
+}
+
+.fulfillment-stat__label {
+  font-size: 12px;
+  color: var(--color-text-muted, #6b6b75);
+}
+
+.fulfillment-stat__value {
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-900, #1c1c22);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-stat__hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-ink-400, #8a8a94);
+}
+
+.fulfillment-stat[data-stat="pendingShip"] .fulfillment-stat__value { color: var(--color-brand-700, #0f6b56); }
+.fulfillment-stat[data-stat="afterSalePending"] .fulfillment-stat__value { color: #b54708; }
+.fulfillment-stat[data-stat="afterSaleReturning"] .fulfillment-stat__value { color: #5925dc; }
+.fulfillment-stat[data-stat="readyToShip"] .fulfillment-stat__value { color: var(--color-success, #12805c); }
+
+.fulfillment-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #e4e4e9);
+  border-radius: var(--radius-md);
+  background: var(--color-surface, #fff);
+  box-shadow: var(--shadow-1);
+}
+
+.fulfillment-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.fulfillment-panel__title {
+  margin: 0;
+  font-size: var(--font-size-16, 16px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-900, #1c1c22);
+}
+
+.fulfillment-panel__count {
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+  font-variant-numeric: tabular-nums;
+}
+
+.fulfillment-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.fulfillment-list > .empty-state { padding: var(--space-4) var(--space-2); }
+
+.fulfillment-loading {
+  margin: 0;
+  padding: var(--space-3);
+  text-align: center;
+  font-size: 13px;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+/* 通知区（工厂） */
+.fulfillment-notifications {
+  background: linear-gradient(180deg, var(--color-brand-50, #f1faf7), var(--color-surface, #fff));
+  border-color: var(--color-brand-100, #d8eee7);
+}
+
+.fulfillment-notifications__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.fulfillment-notifications__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fulfillment-notifications__unread {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.fulfillment-notifications__unread.has-unread {
+  color: #b54708;
+  background: #fef0c7;
+  font-weight: var(--weight-semibold, 600);
+}
+
+.fulfillment-notifications__empty {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-notifications__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.fulfillment-notifications__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 8px);
+  background: rgba(255, 255, 255, 0.65);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.fulfillment-notifications__item:hover { border-color: var(--color-brand-200, #bfe3d8); }
+.fulfillment-notifications__item.is-unread { background: #fff; border-color: var(--color-brand-100, #d8eee7); }
+
+.fulfillment-notifications__dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: transparent;
+}
+.fulfillment-notifications__item.is-unread .fulfillment-notifications__dot { background: var(--color-brand-600, #168a6e); }
+
+.fulfillment-notifications__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fulfillment-notifications__item-title {
+  font-size: 13px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-900, #1c1c22);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-notifications__item-body {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-ink-500, #6b6b75);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-notifications__time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-ink-400, #8a8a94);
+  white-space: nowrap;
+}
+
+/* 履约 / 售后卡片 */
+.fulfillment-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border, #e4e4e9);
+  border-radius: var(--radius-md);
+  background: var(--color-surface, #fff);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-card--after-sale[data-status="pending"] { border-left: 3px solid #f79009; }
+.fulfillment-card--after-sale[data-status="approved"] { border-left: 3px solid #2e90fa; }
+.fulfillment-card--after-sale[data-status="returning"] { border-left: 3px solid #7a5af8; }
+.fulfillment-card--after-sale[data-status="refunded"] { border-left: 3px solid #12b76a; }
+.fulfillment-card--after-sale[data-status="rejected"] { border-left: 3px solid #98a2b3; }
+
+.fulfillment-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.fulfillment-card__ident {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fulfillment-card__id {
+  font-size: 14px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-900, #1c1c22);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-card__time {
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-card__tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fulfillment-card__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.fulfillment-card__col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fulfillment-kv {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fulfillment-kv__k {
+  flex: 0 0 auto;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-kv__k::after { content: "："; }
+
+.fulfillment-kv__v {
+  min-width: 0;
+  color: var(--color-ink-900, #1c1c22);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.fulfillment-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fulfillment-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fulfillment-item__emoji { flex: 0 0 auto; }
+
+.fulfillment-item__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-ink-900, #1c1c22);
+}
+
+.fulfillment-item__qty {
+  flex: 0 0 auto;
+  color: var(--color-ink-500, #6b6b75);
+  font-variant-numeric: tabular-nums;
+}
+
+.fulfillment-item__price {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-700, #4a4a52);
+}
+
+.fulfillment-total {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-ink-700, #4a4a52);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-total strong {
+  color: var(--color-brand-700, #0f6b56);
+  font-variant-numeric: tabular-nums;
+}
+
+.fulfillment-ship-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border, #e4e4e9);
+}
+
+.fulfillment-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.fulfillment-field__label {
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-field .input {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.fulfillment-field .input.is-invalid {
+  border-color: var(--color-danger, #d92d20);
+  outline: 2px solid rgba(217, 45, 32, 0.25);
+}
+
+.fulfillment-ship-btn {
+  align-self: flex-start;
+  white-space: normal;
+  text-align: center;
+}
+
+.fulfillment-subhead {
+  margin: 0;
+  font-size: 12px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fulfillment-timeline__item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.fulfillment-timeline__time {
+  flex: 0 0 auto;
+  color: var(--color-ink-400, #8a8a94);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fulfillment-timeline__body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  align-items: baseline;
+}
+
+.fulfillment-timeline__title {
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-ink-900, #1c1c22);
+}
+
+.fulfillment-timeline__msg {
+  color: var(--color-ink-700, #4a4a52);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-decision {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border, #e4e4e9);
+}
+
+.fulfillment-field--wide { flex: 1 1 100%; }
+
+.fulfillment-decision__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.fulfillment-reject-btn { color: #b42318; border-color: #fda29b; }
+
+.fulfillment-return {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border, #e4e4e9);
+}
+
+.fulfillment-return__info {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: #f4f3ff;
+  color: #5925dc;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-card .notice { margin: 0; }
+
+.fulfillment-tag { white-space: nowrap; }
+
+/* 生产端入口条 */
+.factory-fulfill-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-brand-200, #bfe3d8);
+  border-radius: var(--radius-md);
+  background: linear-gradient(90deg, var(--color-brand-50, #f1faf7), #ffffff);
+  box-shadow: var(--shadow-1);
+}
+
+.factory-fulfill-entry__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.factory-fulfill-entry__text strong {
+  font-size: 15px;
+  color: var(--color-brand-700, #0f6b56);
+}
+
+.factory-fulfill-entry__text span {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-ink-500, #6b6b75);
+  overflow-wrap: anywhere;
+}
+
+.factory-fulfill-entry .btn {
+  align-self: flex-start;
+  text-align: center;
+  white-space: normal;
+}
+
+/* ============================== 响应式（断点只写 min-width） ============================== */
+
+@media (min-width: 640px) {
+  .fulfillment-head {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+
+  .fulfillment-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  .fulfillment-card__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+
+  .fulfillment-ship-form {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-end;
+  }
+
+  .fulfillment-ship-btn { align-self: flex-end; }
+
+  .factory-fulfill-entry {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .factory-fulfill-entry .btn { align-self: center; flex: 0 0 auto; }
+
+  .fulfillment-notifications__time,
+  .orders-notifications__time { min-width: 116px; text-align: right; }
+}
+
+@media (min-width: 960px) {
+  .fulfillment-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+/* ==========================================================================
+ * v2 · 激励纠偏 §1.1 / §1.2：申请次数上限 / SLA 倒计时 / 平台服务保障 / 商家服务分
+ * ========================================================================== */
+
+/* -------- 买家订单页：平台服务保障提示 -------- */
+.orders-service {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3);
+  border: 1px solid var(--color-brand-100, #d8eee7);
+  border-radius: var(--radius-md);
+  background: #f7fcfa;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--color-ink-700, #4a4a52);
+}
+
+.orders-service__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.orders-service__title {
+  font-size: 13px;
+  font-weight: var(--weight-semibold, 600);
+  color: var(--color-brand-700, #0f6b56);
+}
+
+.orders-service__score {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e8f6ee;
+  color: #067647;
+  font-size: 12px;
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.orders-service__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orders-service__list li {
+  position: relative;
+  padding-left: 12px;
+  overflow-wrap: anywhere;
+}
+
+.orders-service__list li::before {
+  content: "·";
+  position: absolute;
+  left: 2px;
+  color: var(--color-brand-500, #2f9e86);
+  font-weight: 700;
+}
+
+/* -------- 买家订单卡：申请次数 / 发货 SLA / 自动处理 -------- */
+.order-card__quota {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-ink-500, #6b6b75);
+  overflow-wrap: anywhere;
+}
+
+.order-card__quota--limit {
+  color: #b54708;
+  font-weight: var(--weight-semibold, 600);
+}
+
+.order-card__ship-sla,
+.fulfillment-sla {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: #f4f3ff;
+  color: #4a3aa8;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.order-card__ship-sla.is-overdue,
+.fulfillment-sla.is-overdue {
+  background: #fef3f2;
+  color: #b42318;
+  font-weight: var(--weight-semibold, 600);
+}
+
+.order-card__after-sale-hint--auto {
+  background: #e8f1ff;
+  color: #175cd3;
+}
+
+.after-sale-panel__tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.after-sale-panel__auto {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--weight-semibold, 600);
+  background: #e8f1ff;
+  color: #175cd3;
+  white-space: nowrap;
+}
+
+/* -------- 工厂履约台：商家服务分卡 -------- */
+.fulfillment-reputation {
+  gap: var(--space-3);
+  background: linear-gradient(180deg, #fbfcff, var(--color-surface, #fff));
+}
+
+.fulfillment-reputation__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.fulfillment-reputation__score-box {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fulfillment-reputation__score-label {
+  flex: 1 1 100%;
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-reputation__score {
+  font-size: 34px;
+  line-height: 1.05;
+  font-weight: var(--weight-bold, 700);
+  font-variant-numeric: tabular-nums;
+}
+
+.fulfillment-reputation__score--good { color: #067647; }
+.fulfillment-reputation__score--warn { color: #b54708; }
+.fulfillment-reputation__score--danger { color: #b42318; }
+
+.fulfillment-reputation__unit {
+  font-size: 13px;
+  color: var(--color-ink-500, #6b6b75);
+}
+
+.fulfillment-reputation__facts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.fulfillment-reputation__policy {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: #f4f6fb;
+  color: #475467;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-reputation__reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.fulfillment-reputation__reason {
+  margin: 0;
+  padding: 6px 8px;
+  border-left: 3px solid #f79009;
+  background: #fffaeb;
+  color: #7a4b00;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-reputation__reason--none {
+  border-left-color: #12b76a;
+  background: #f0fdf4;
+  color: #067647;
+}
+
+/* -------- 工厂履约台：SLA / 次数 / 提醒弹窗 -------- */
+.fulfillment-quota {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-500, #6b6b75);
+  overflow-wrap: anywhere;
+}
+
+.fulfillment-warning {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.fulfillment-warning p { margin: 0; overflow-wrap: anywhere; }
+
+.fulfillment-warning__message {
+  font-size: 14px;
+  font-weight: var(--weight-semibold, 600);
+  color: #b54708;
+}
+
+@media (min-width: 640px) {
+  .fulfillment-reputation__main {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .fulfillment-reputation__score-box {
+    flex: 0 0 220px;
+  }
+
+  .fulfillment-reputation__facts {
+    flex: 1 1 auto;
+  }
+}

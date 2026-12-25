@@ -152,30 +152,8 @@ dt {
     gap: var(--space-4);
   }
 
-  /* 旧首页（周末主题版）保留的双栏规则，仅在其模式启用时生效 */
-  .home:not([data-mode='search-engine']) {
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    gap: var(--space-5);
-    align-items: start;
-  }
-
-  .home > .hero,
-  .home > .section,
-  .home > .promise {
-    grid-column: 2;
-  }
-
-  .home > .home-search {
-    grid-column: 2;
-  }
-
-  .home > .shortcuts {
-    grid-column: 1;
-    grid-row: 1 / span 3;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-content: start;
-  }
+  /* 2026-12-24：旧首页（周末主题版）双栏规则已删除 —— 首页改为 .home[data-mode='browse']，
+     布局全部由 pages-home.css 接管（商品浏览主区 + 次级双榜），不再套用 260px 侧栏栅格。 */
 
   .hero {
     min-height: 160px;

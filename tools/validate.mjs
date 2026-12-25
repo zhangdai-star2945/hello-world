@@ -759,6 +759,8 @@ it('受保护路由与守卫豁免路由符合 RUL-06（用集合包含判断，
     'profile', 'security', 'onboarding',
     // D1 需求悬赏单：发布 / 我的需求必须登录；广场与详情是公开的
     'demandNew', 'myDemands',
+    // 运筹节拍影子计划看板（只读预览 + 仅存档锁定）
+    'cadence',
   ];
   for (const name of mustBeProtected) {
     assert.ok(protectedSet.has(name), '这些页面必须要求登录，但 ' + name + ' 没有 requiresAuth');
@@ -777,6 +779,15 @@ it('受保护路由与守卫豁免路由符合 RUL-06（用集合包含判断，
   }
   // 角色守卫必须同时要求登录（否则未登录会被当成角色不符）
   assert.ok(roleRoutes.every((r) => r.requiresAuth === true), 'requiresRole 的路由必须同时 requiresAuth');
+});
+it('运筹节拍影子计划路由 #/cadence 登记为需登录页面', () => {
+  const route = ROUTE_TABLE.find((r) => r.name === 'cadence');
+  assert.ok(route, 'ROUTE_TABLE 缺少 cadence 路由');
+  assert.equal(route.path, '/cadence');
+  assert.equal(route.file, 'cadence.js');
+  assert.equal(route.pageId, 'page-cadence');
+  assert.equal(route.title, '运筹节拍 · 影子计划');
+  assert.equal(route.requiresAuth, true);
 });
 it('core / api 模块在 Node 中可 import（无顶层 window/document 访问）', () => {
   for (const name of ['constants', 'validators', 'security', 'domain', 'money', 'dom', 'search', 'ranking']) {
@@ -837,16 +848,16 @@ async function itAsync(title, fn) {
 
 let demoSession = null;
 
-await itAsync('RUL-08 + CR-01 首次运行自动种子化：7 分类 / 26 商品 / 3 演示账号 / 2 条示例订单 / 14 天事件', async () => {
+await itAsync('RUL-08 + CR-01 首次运行自动种子化：9 分类 / 32 商品 / 3 演示账号 / 2 条示例订单 / 14 天事件', async () => {
   const seed = api.bootstrap();
   assert.equal(seed.seeded, true);
-  assert.equal(seed.catalog, 26, '01 §6.7 的 12 条 + CR-01 追加的 6 条 + task-81 工业品案例 8 条');
+  assert.equal(seed.catalog, 32, '01 §6.7 的 12 条 + CR-01 追加的 6 条 + task-81 工业品案例 8 条 + 2026-12-24 新增两类 6 条');
   assert.ok(seed.events.searchEvents > 0 && seed.events.dealEvents > 0, 'CR-01 §五：首次运行注入搜索 / 成交事件');
   const categories = await api.getCategories();
   assert.equal(categories.ok, true);
-  assert.equal(categories.data.length, 7);
+  assert.equal(categories.data.length, 9, '旧 7 类 + 家用电器 + 工业设备（order 8 / 9）');
   const products = await api.getProducts({});
-  assert.equal(products.data.list.length, 26);
+  assert.equal(products.data.list.length, 32, '旧 26 条 + 新增两类 6 条，旧商品全部保留');
   assert.ok(products.data.list.every((product) => product.brand && Array.isArray(product.keywords) && product.keywords.length), 'CR-01 召回字段已补全');
   const users = localStore.get('sxg:users', []);
   assert.equal(users.length, 3, '2 个买家演示账号 + 1 个生产经理演示账号（CR-04）');
@@ -1243,9 +1254,9 @@ const seedPack = mockApiModule.__seed;
 const seedProducts = seedPack.SEARCHABLE_PRODUCTS;
 const seedBuilt = seedPack.buildSeedEvents(seedBase, seedProducts, {});
 
-it('8.2 商品扩容：26 条商品 / 7 个分类，且检索字段完整', () => {
-  assert.equal(seedProducts.length, 26, 'RUL-11：12 条既有 + 6 条 CR-01 + 8 条 task-81 工业品案例');
-  assert.equal(seedPack.SEED_CATEGORIES.length, 7);
+it('8.2 商品扩容：32 条商品 / 9 个分类，且检索字段完整', () => {
+  assert.equal(seedProducts.length, 32, 'RUL-11：12 条既有 + 6 条 CR-01 + 8 条 task-81 工业品案例 + 6 条 2026-12-24 新增两类');
+  assert.equal(seedPack.SEED_CATEGORIES.length, 9, '旧 7 类保留 + 家用电器（order 8）+ 工业设备（order 9）');
   const ids = seedProducts.map((product) => product.id);
   for (const id of ['p-1013', 'p-1014', 'p-1015', 'p-1016', 'p-1017', 'p-1018']) {
     assert.ok(ids.includes(id), '01b §8.2 新增商品 ' + id + ' 必须存在');
@@ -1253,6 +1264,14 @@ it('8.2 商品扩容：26 条商品 / 7 个分类，且检索字段完整', () =
   for (const id of ['p-3001', 'p-3002', 'p-3003', 'p-3004', 'p-3005', 'p-3006', 'p-3007', 'p-3008']) {
     assert.ok(ids.includes(id), 'task-81 工业品案例 ' + id + ' 必须存在');
   }
+  for (const id of ['p-4001', 'p-4002', 'p-4003', 'p-4101', 'p-4102', 'p-4103']) {
+    assert.ok(ids.includes(id), '2026-12-24 新增两类种子 ' + id + ' 必须存在');
+  }
+  const newCats = seedPack.SEED_CATEGORIES.filter((category) => ['cat-appliance', 'cat-industrial-equipment'].includes(category.id));
+  assert.deepEqual(newCats.map((category) => [category.id, category.name, category.order]), [
+    ['cat-appliance', '家用电器', 8],
+    ['cat-industrial-equipment', '工业设备', 9],
+  ]);
   for (const product of seedProducts) {
     assert.ok(Array.isArray(product.keywords) && product.keywords.length >= 2 && product.keywords.length <= 8, product.id + ' keywords 数量 2–8');
     assert.equal(typeof product.brand, 'string', product.id + ' 必须有 brand 字段');
@@ -1507,7 +1526,7 @@ await itAsync('清空演示数据：三个 CR-01 新键一并清空', async () =
   // 清空后必须能重新种子化（否则用户「清空演示数据」后会看到空应用）
   const reseeded = api.bootstrap();
   assert.equal(reseeded.seeded, true);
-  assert.equal(reseeded.catalog, 26);
+  assert.equal(reseeded.catalog, 32);
   assert.ok(reseeded.events.searchEvents > 0 && reseeded.events.dealEvents > 0);
 });
 
@@ -1519,17 +1538,17 @@ it('CR-02-1 SCHEMA_VERSION 由 2 升到 3（docs/08 §5.1 第 3 条）', () => {
   assert.equal(SCHEMA_VERSION, 3, '不升版本号，老用户的 sxg:products 会缺新派生字段');
 });
 
-it('CR-02-2 SORT_OPTIONS 追加「新品」，既有 4 项与顺序不变', () => {
-  assert.deepEqual(SORT_OPTIONS.map((option) => option.key), ['default', 'sales', 'price-asc', 'price-desc', 'new']);
-  assert.deepEqual(SORT_OPTIONS.slice(0, 4), [
-    { key: 'default', label: '综合' },
-    { key: 'sales', label: '销量' },
-    { key: 'price-asc', label: '价格 ↑' },
-    { key: 'price-desc', label: '价格 ↓' },
-  ]);
-  assert.deepEqual(SORT_OPTIONS[4], { key: 'new', label: '新品' });
-  assert.deepEqual(SORT_LABELS, { default: '综合', sales: '销量', 'price-asc': '价格 ↑', 'price-desc': '价格 ↓', new: '新品' });
+it('CR-02-2 SORT_OPTIONS 合并价格单按钮为 4 项（综合/销量/价格/新品），旧内部键 price-asc / price-desc 保持兼容', () => {
+  assert.deepEqual(SORT_OPTIONS.map((option) => option.key), ['default', 'sales', 'price', 'new']);
+  assert.deepEqual(SORT_OPTIONS[0], { key: 'default', label: '综合' });
+  assert.deepEqual(SORT_OPTIONS[1], { key: 'sales', label: '销量' });
+  assert.deepEqual(SORT_OPTIONS[2], { key: 'price', label: '价格', priceToggle: true });
+  assert.deepEqual(SORT_OPTIONS[3], { key: 'new', label: '新品' });
+  assert.deepEqual(SORT_LABELS, { default: '综合', sales: '销量', price: '价格', new: '新品' });
   assert.equal(isSortKey('new'), true);
+  assert.equal(isSortKey('price-asc'), true, '旧 URL / 内部键 price-asc 仍合法');
+  assert.equal(isSortKey('price-desc'), true, '旧 URL / 内部键 price-desc 仍合法');
+  assert.equal(isSortKey('price'), false, '展示项 key「price」只用于 UI 切换，不是内部排序值');
   assert.equal(isSortKey('不存在的排序'), false);
 });
 
@@ -1540,7 +1559,7 @@ it('CR-02-3 ORDER_FILTERS 扩为 6 项：新增「已取消」并保留「配送
   assert.ok(!ORDER_FILTERS.some((filter) => filter.label === '待收货'));
 });
 
-it('CR-02-4 店铺派生：7 分类 → 4 演示店铺，不新增实体', () => {
+it('CR-02-4 店铺派生：9 分类 → 4 演示店铺，不新增实体（新增两类有归属）', () => {
   assert.equal(SHOPS.length, 4);
   assert.deepEqual(SHOPS.map((shop) => shop.id), ['shop-fresh', 'shop-market', 'shop-clean', 'shop-digital']);
   assert.deepEqual(SHOP_BY_CATEGORY, {
@@ -1551,10 +1570,14 @@ it('CR-02-4 店铺派生：7 分类 → 4 演示店铺，不新增实体', () =>
   'cat-digital': 'shop-digital',
   'cat-sport': 'shop-digital',
   'cat-industrial': 'shop-market',
+  'cat-appliance': 'shop-digital',
+  'cat-industrial-equipment': 'shop-market',
   });
-  assert.equal(Object.keys(SHOP_BY_CATEGORY).length, 7, '7 个分类必须全部有归属');
+  assert.equal(Object.keys(SHOP_BY_CATEGORY).length, 9, '9 个分类必须全部有归属');
   assert.deepEqual(shopOfCategory('cat-fresh'), { id: 'shop-fresh', name: '周末鲜生', desc: '生鲜果蔬 · 冷链直发' });
   assert.equal(shopOfCategory('cat-digital').name, '数码运动旗舰店');
+  assert.equal(shopOfCategory('cat-appliance').id, 'shop-digital', '家用电器归数码运动旗舰店（店铺实体不新增）');
+  assert.equal(shopOfCategory('cat-industrial-equipment').id, 'shop-market', '工业设备沿用工业品所在店铺');
   assert.equal(shopOfCategory('cat-unknown').name, '囤货超市', '未知分类必须回落而不是 undefined');
 });
 
@@ -1576,13 +1599,13 @@ it('CR-02-6 价格档位 4 档、单位分、区间左闭右开（A4 口径）',
   assert.equal(PRICE_RANGES[3].maxCents, null, '最高档无上限');
 });
 
-it('CR-02-7 服务标签 3 项与命中口径（deal 9 件 / weekend 6 件 / inStock 26 件）', () => {
+it('CR-02-7 服务标签 3 项与命中口径（deal 9 件 / weekend 6 件 / inStock 32 件）', () => {
   assert.deepEqual(FILTER_TAGS.map((tag) => tag.key), ['deal', 'weekend', 'inStock']);
   const seedProducts = mockApiModule.__seed.SEARCHABLE_PRODUCTS;
-  assert.equal(seedProducts.length, 26);
+  assert.equal(seedProducts.length, 32);
   assert.equal(seedProducts.filter((product) => matchFilterTag(product, 'deal')).length, 9);
   assert.equal(seedProducts.filter((product) => matchFilterTag(product, 'weekend')).length, 6);
-  assert.equal(seedProducts.filter((product) => matchFilterTag(product, 'inStock')).length, 26);
+  assert.equal(seedProducts.filter((product) => matchFilterTag(product, 'inStock')).length, 32);
 });
 
 it('CR-02-8 派生规则：ratingScore = round(好评率/2)/10、reviewCount = max(12, round(销量×0.42))', () => {
@@ -1602,9 +1625,9 @@ it('CR-02-9 上架时间：SEED_LISTED_BASE + index×36h，严格递增', () => 
   assert.equal(listedAtOf(0), SEED_LISTED_BASE);
   assert.equal(listedAtOf(1) - listedAtOf(0), 36 * 3600 * 1000);
   const list = mockApiModule.__seed.SEARCHABLE_PRODUCTS;
-  assert.equal(list.length, 26);
+  assert.equal(list.length, 32);
   assert.deepEqual(list.map((product) => product.listedAt), list.map((_, index) => listedAtOf(index)));
-  assert.equal(new Set(list.map((product) => product.listedAt)).size, 26, '上架时间必须唯一，保证「新品」排序稳定');
+  assert.equal(new Set(list.map((product) => product.listedAt)).size, 32, '上架时间必须唯一，保证「新品」排序稳定');
 });
 
 it('CR-02-10 SKU 分组：单组来自 specs；仅数码家电追加「颜色」第二组且不改价', () => {
@@ -1689,7 +1712,7 @@ it('CR-02-14 normalizeFilterValue：元 → 分、非法值剔除、min > max �
 
 it('CR-02-15 filterProducts：品牌「或」、服务标签「与」、空条件直通', () => {
   const list = mockApiModule.__seed.SEARCHABLE_PRODUCTS;
-  assert.equal(filterProducts(list, emptyFilterValue()).length, 26);
+  assert.equal(filterProducts(list, emptyFilterValue()).length, 32);
   assert.equal(filterProducts(list, { brands: ['声阔'] }).length, 2);
   assert.equal(filterProducts(list, { brands: ['声阔', '希诺'] }).length, 3);
   assert.equal(filterProducts(list, { price: '10000-20000' }).length, 5);
@@ -1710,7 +1733,7 @@ it('CR-02-16 computeFacets：命中数 = 除该维度自身外其余条件全部
   assert.equal(base.brands.find((item) => item.value === '声阔').count, 2);
   assert.equal(base.prices.find((item) => item.key === '10000-20000').count, 5);
   assert.equal(base.tags.find((item) => item.key === 'deal').count, 9);
-  assert.equal(base.total, 26);
+  assert.equal(base.total, 32);
   const withBrand = computeFacets(list, { brands: ['声阔'] });
   assert.equal(withBrand.prices.find((item) => item.key === '10000-20000').count, 1, 'A4：勾选声阔后该档位命中数必须为 1');
   assert.equal(withBrand.prices.find((item) => item.key === '0-5000').count, 0);
@@ -1746,7 +1769,7 @@ it('CR-02-18 sortProductsBy：价格升 / 降单调、新品按 listedAt 降序�
   assert.deepEqual(desc, desc.slice().sort((a, b) => b - a));
   const newest = sortProductsBy(list, 'new');
   assert.deepEqual(newest.map((product) => product.listedAt), newest.map((product) => product.listedAt).slice().sort((a, b) => b - a));
-  assert.equal(newest[0].id, 'p-3008', '下标最大的商品最新（task-81 工业品追加在种子末尾）');
+  assert.equal(newest[0].id, 'p-4103', '下标最大的商品最新（新增两类种子追加在种子末尾）');
   const fallback = sortProductsBy(list, '乱写');
   const legacy = list.slice().sort((a, b) => (a.dealId ? 0 : 1) - (b.dealId ? 0 : 1) || b.sales - a.sales);
   assert.deepEqual(fallback.map((product) => product.id), legacy.map((product) => product.id), '非法排序回落 default，口径与旧实现一致');
@@ -1816,8 +1839,11 @@ it('CR-02-23 订单流转矩阵：pay / cancel 仅 pending，confirm 仅 shipped
   assert.equal(canApplyOrderAction('done', 'confirm'), false);
   assert.equal(canApplyOrderAction('pending', '乱写'), false);
   assert.deepEqual(ORDER_ROW_ACTIONS.pending, ['pay', 'cancel', 'detail']);
-  assert.deepEqual(ORDER_ROW_ACTIONS.shipped, ['logistics', 'confirm', 'buy-again', 'detail']);
-  assert.deepEqual(ORDER_ROW_ACTIONS.done, ['buy-again', 'review', 'detail']);
+  // 制度C：paid / shipped / done 增加售后入口，新增已退款 refunded 行操作（2026-12-24 按真实新值更新）
+  assert.deepEqual(ORDER_ROW_ACTIONS.paid, ['logistics', 'buy-again', 'detail', 'after-sale']);
+  assert.deepEqual(ORDER_ROW_ACTIONS.shipped, ['logistics', 'confirm', 'buy-again', 'detail', 'after-sale']);
+  assert.deepEqual(ORDER_ROW_ACTIONS.done, ['buy-again', 'review', 'detail', 'after-sale']);
+  assert.deepEqual(ORDER_ROW_ACTIONS.refunded, ['buy-again', 'detail']);
 });
 
 group('CR-02 共享组件纯函数（docs/09 组件契约）');
@@ -1937,38 +1963,41 @@ it('CR-02-32 order-status-tag：toneOf / labelOf 与既有枚举一致（含「�
 
 group('CR-02 mock-api：派生字段、分页、筛选与订单流转');
 
-await itAsync('CR-02-33 硬约束：getProducts({}) 仍返回全部 26 条，分页只在显式传 page / pageSize 时生效', async () => {
+await itAsync('CR-02-33 硬约束：getProducts({}) 仍返回全部 32 条，分页只在显式传 page / pageSize 时生效', async () => {
   const all = await api.getProducts({});
   assert.equal(all.ok, true);
-  assert.equal(all.data.list.length, 26, 'H1：不传分页参数必须仍返回全部 26 条');
-  assert.equal(all.data.total, 26);
+  assert.equal(all.data.list.length, 32, 'H1：不传分页参数必须仍返回全部 32 条（旧 26 + 新增两类 6）');
+  assert.equal(all.data.total, 32);
   assert.equal(all.data.paginated, false);
   assert.equal(all.data.pageCount, 1);
   const sorted = await api.getProducts({ sort: 'price-desc' });
-  assert.equal(sorted.data.list.length, 26, '只传排序也不得切片');
+  assert.equal(sorted.data.list.length, 32, '只传排序也不得切片');
   const filtered = await api.getProducts({ brands: ['声阔'] });
   assert.equal(filtered.data.list.length, 2, '只传筛选也不得切片');
   const categories = await api.getCategories();
-  assert.equal(categories.data.length, 7, 'H1：task-81 后共 7 个分类（旧 6 + 工业品）');
+  assert.equal(categories.data.length, 9, 'H1：共 9 个分类（旧 7 + 家用电器 + 工业设备）');
 });
 
 await itAsync('CR-02-34 分页：page/pageSize 生效、各页无交集、页数正确', async () => {
   const page1 = await api.getProducts({ page: 1, pageSize: 9 });
   const page2 = await api.getProducts({ page: 2, pageSize: 9 });
   const page3 = await api.getProducts({ page: 3, pageSize: 9 });
+  const page4 = await api.getProducts({ page: 4, pageSize: 9 });
   assert.equal(page1.data.list.length, 9);
   assert.equal(page2.data.list.length, 9);
-  assert.equal(page1.data.pageCount, 3);
+  assert.equal(page3.data.list.length, 9);
+  assert.equal(page1.data.pageCount, 4);
   assert.equal(page2.data.paginated, true);
   const ids1 = page1.data.list.map((product) => product.id);
   const ids2 = page2.data.list.map((product) => product.id);
   const ids3 = page3.data.list.map((product) => product.id);
+  const ids4 = page4.data.list.map((product) => product.id);
   assert.equal(ids1.filter((id) => ids2.includes(id)).length, 0, 'A7：两页商品集合不得重叠');
-  assert.equal(ids3.length, 8, '26 条按 pageSize=9 分页：第三页 8 条');
-  assert.equal(new Set(ids1.concat(ids2, ids3)).size, 26);
+  assert.equal(ids4.length, 5, '32 条按 pageSize=9 分页：第四页 5 条');
+  assert.equal(new Set(ids1.concat(ids2, ids3, ids4)).size, 32);
   const overflow = await api.getProducts({ page: 9, pageSize: 9 });
-  assert.equal(overflow.data.page, 3, '越界页码夹到最后一页且不返回空页');
-  assert.equal(overflow.data.list.length, 8);
+  assert.equal(overflow.data.page, 4, '越界页码夹到最后一页且不返回空页');
+  assert.equal(overflow.data.list.length, 5);
 });
 
 await itAsync('CR-02-35 筛选：品牌 / 价格 / 标签与 facets 命中数一致（A3 / A4 / A9）', async () => {
@@ -1995,13 +2024,13 @@ await itAsync('CR-02-36 排序：price-asc / price-desc / new 与 URL 口径一�
   const prices = asc.data.list.map((product) => product.priceCents);
   assert.deepEqual(prices, prices.slice().sort((a, b) => a - b));
   const newest = await api.getProducts({ sort: 'new' });
-  assert.equal(newest.data.list[0].id, 'p-3008');
+  assert.equal(newest.data.list[0].id, 'p-4103', '新增两类种子追加在末尾，p-4103 上架时间最新');
   assert.equal(newest.data.sort, 'new');
   const fallback = await api.getProducts({ sort: '乱写' });
   assert.equal(fallback.data.sort, '乱写', 'sort 字段沿用旧行为：原样回显入参');
 });
 
-await itAsync('CR-02-37 派生字段齐全：26 条商品都有评分 / 评价数 / 店铺 / 上架时间 / 多组 SKU / 参数表 / 服务承诺', async () => {
+await itAsync('CR-02-37 派生字段齐全：32 条商品都有评分 / 评价数 / 店铺 / 上架时间 / 多组 SKU / 参数表 / 服务承诺', async () => {
   const all = await api.getProducts({});
   const missing = [];
   const badParams = [];
@@ -2037,7 +2066,7 @@ await itAsync('CR-02-37 派生字段齐全：26 条商品都有评分 / 评价�
   assert.deepEqual(badParams, [], '参数表口径不符：' + badParams.join('； '));
   assert.ok(structured >= 6, 'CR-05：至少 6 个代表商品应有结构化自定义参数，实际 ' + structured);
   const stored = localStore.get('sxg:products', []);
-  assert.equal(stored.length, 26, 'H1：本地库商品数 26（旧 18 + task-81 工业品 8）');
+  assert.equal(stored.length, 32, 'H1：本地库商品数 32（旧 18 + task-81 工业品 8 + 2026-12-24 新增两类 6）');
   assert.ok(stored.every((product) => product.shopName && Array.isArray(product.params)), '派生字段已随目录写回 sxg:products');
 });
 

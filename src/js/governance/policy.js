@@ -32,6 +32,41 @@ export const GOVERNANCE_POLICY = {
   depositMinCents: 50000,
   depositRateBp: 200,
   creditScoreDefault: 100,
+  /** 制度 A（2026-12-24）：新供货方启航信用（演示）——最高等价 ¥1,000 保证金，90 天 / 3 笔成功认领或提案，信用分≥80 且未黑名单 */
+  starterCreditLimitCents: 100000,
+  starterCreditDays: 90,
+  starterCreditMaxOrders: 3,
+  starterCreditMinCreditScore: 80,
+  /**
+   * 激励制度纠偏 §1.4 / V2-R1：信用承保开关滚动 30 天次数上限（信用好可更多次，全部可调）：
+   *   80–89 基础档 2 次；90–94 良好档 4 次；≥95 优秀档 6 次（信用 100 分属优秀档）。
+   *   同值重复设置（已开再开/已关再关，含有效/过期归一后）为幂等 no-op：不计次、不延有效期、不加保费；
+   *   仅不同状态切换才计 1 次（开或关各 1 次）。每次成功“开启”按信用档记演示保费 accrued-demo（不真实扣款，关闭不退）：
+   *   80–89 ¥10/次、90–94 ¥20/次、≥95 ¥30/次。
+   */
+  creditSwitchWindowDays: 30,
+  creditSwitchBaseLimit: 2,
+  creditSwitchGoodScore: 90,
+  creditSwitchGoodLimit: 4,
+  creditSwitchExcellentScore: 95,
+  creditSwitchExcellentLimit: 6,
+  creditGuaranteeMinScore: 80,
+  creditGuaranteeValidDays: 90,
+  creditGuaranteeLimitCents: 200000,
+  creditGuaranteeLimitGoodCents: 500000,
+  creditGuaranteeLimitExcellentCents: 1000000,
+  /** V2-R1 信用承保演示保费（分/次，仅成功开启按信用档记账 accrued-demo；关闭不退、不真实扣款） */
+  creditGuaranteePremiumBaseCents: 1000,
+  creditGuaranteePremiumGoodCents: 2000,
+  creditGuaranteePremiumExcellentCents: 3000,
+  /** §1.7 成交后采购方取消：违约金=成交额 5% 封顶 ¥500，信用 -10（本地演示记账） */
+  cancellationBreachCreditPenalty: 10,
+  cancellationPenaltyRateBp: 500,
+  cancellationPenaltyCapCents: 50000,
+  /** §1.6 个人需求分层：单笔≥¥10,000 需长期自用豁免；近 30 天累计目标额>¥30,000 无豁免拒绝 */
+  personalLargeDemandThresholdCents: 1000000,
+  personalDemandWindowDays: 30,
+  personalDemand30dCapCents: 3000000,
   /** Q5 用户 A：非必需近 30 天 ≤12 单且 ≤¥500,000；近 7 天 ≥4 单进异常复核；必需品不设限；无定金/会员 */
   buyerWindowDays: 30,
   buyerMaxOrders: 12,

@@ -119,7 +119,7 @@ export async function compressImageFile(file, options = {}) {
       height: size.height,
       quality: usedQuality,
       scaled: size.scaled,
-      error: '压缩后仍为 ' + formatBytes(bytes) + '（上限 150KB），请换一张更小的图',
+      error: '压缩后仍为 ' + formatBytes(bytes) + '（上限 ' + formatBytes(maxBytes) + '），请换一张更小的图',
     };
   }
 

@@ -68,6 +68,18 @@ export function render() {
     { class: 'page__content factory-page', 'data-role': 'factory-page' },
     h('h1', { class: 'page__title' }, '生产端'),
     h('p', { class: 'factory-lead' }, '订单自动流入 → 接收即整合为按订单任务 → 一键生成生产批次 → 完工入库回写库存，形成「采购 — 生产 — 库存」闭环。'),
+    // 制度C：零售订单履约与售后工作台入口（同一 factory 角色守卫，可直接访问 #/fulfillment）
+    h(
+      'section',
+      { class: 'factory-fulfill-entry', 'data-role': 'fulfillment-entry' },
+      h(
+        'div',
+        { class: 'factory-fulfill-entry__text' },
+        h('strong', null, '订单履约与售后'),
+        h('span', null, '查看买家新订单与通知 → 发货 → 审核仅退款 / 退货退款；买家在「我的订单」实时看到进度。'),
+      ),
+      h('a', { class: 'btn btn--md btn--primary', href: '#/fulfillment', 'data-action': 'go-fulfillment' }, '订单履约与售后 →'),
+    ),
 
     // ⓪ 计划时钟（与定期购同一个全局时钟 sxg:clock；写入只走 plan-api.advanceClock）
     h(
@@ -134,6 +146,20 @@ export function render() {
       ),
     ),
 
+    // 制度 B：小批保底计划卡片（每年 13 批，演示记账）
+    h(
+      'section',
+      { class: 'card factory-economics', 'data-role': 'factory-economics-card' },
+      h(
+        'div',
+        { class: 'section__head' },
+        h('h2', { class: 'section__title' }, '小批保底计划（每年13批）'),
+        h('span', { class: 'factory-hint', 'data-role': 'factory-economics-year' }, '—'),
+      ),
+      h('div', { 'data-role': 'factory-economics-body' }, h('div', { class: 'skeleton skeleton--row' })),
+      h('p', { class: 'factory-hint', 'data-role': 'factory-economics-rules' }, '规则说明（演示记账）：自然年前 13 个合格完工批受保（已完工、成本可信、有有效收入；取消 / 未完工 / 无收入 / 成本不可信不占额度）；固定换线/清场/首件质检费默认 ¥60.00/批；保底前亏损由平台「小批共担金」补足至盈亏平衡，单批补贴封顶按平台当期保底规则执行；成本只认目录 / 同规格参考成本或经平台核验通过的成本凭证（未核验 / 被驳回的自报成本不发放补贴）；完工时锁定当批结算口径，之后修改成本仅作档案更正、不重算已锁定补贴。全部为本地演示记账，不真实打款 / 补贴。'),
+    ),
+
     // ① 流入的订单行
     h(
       'section',
@@ -166,7 +192,7 @@ export function render() {
           '生成生产任务',
         ),
       ),
-      h('p', { class: 'factory-hint' }, '接收订单时已按订单整合完毕，这是订单的静息态；没有人点击「生成生产任务」时，它们会一直停在这一阶段。'),
+      h('p', { class: 'factory-hint' }, '接收订单时已按账号 + 订单整合完毕，这是订单的静息态；没有人点击「生成生产任务」时，它们会一直停在这一阶段。生成时同商品同规格订单会合并以摊薄固定换线成本，小批保底计划仅作提示、不阻断生成（自然年前 13 个合格完工批、默认换线费 ¥60/批，详见上方「小批保底计划」卡片）；已退款 / 取消的订单行不会进入生产任务或批次。'),
       h('div', { class: 'factory-list', 'data-role': 'pool-list' }, h('div', { class: 'skeleton skeleton--row' })),
     ),
 
@@ -209,7 +235,7 @@ export function render() {
         h('h2', { class: 'section__title' }, '④ 库存联动建议（方案 A）'),
         h('span', { class: 'factory-linkage__total', 'data-role': 'linkage-total' }, '—'),
       ),
-      h('p', { class: 'factory-hint' }, '安全库存线由商品「基线库存」派生（缺省 30%，不低于 10 件）；可用量 = 账面库存 + 在制；需求取未过期的待确认订单。这里只出建议 —— 不会自动下单，也不会自动排产。'),
+      h('p', { class: 'factory-hint' }, '安全库存线由商品初始库存基准派生（缺省 30%，不低于 10 件）；可用量 = 账面库存 + 在制；需求取未过期的待确认订单。这里只出建议 —— 不会自动下单，也不会自动排产。'),
       h('div', { class: 'factory-list', 'data-role': 'linkage-list' }, h('div', { class: 'skeleton skeleton--row' })),
     ),
 
@@ -396,6 +422,64 @@ function reportProgressNode(batch) {
   );
 }
 
+function yuanText(cents) {
+  const n = Number(cents);
+  if (!Number.isFinite(n)) return '—';
+  const r = Math.round(n);
+  return (r < 0 ? '-¥' : '¥') + (Math.abs(r) / 100).toFixed(2);
+}
+function signedYuanText(cents) {
+  const n = Number(cents);
+  if (!Number.isFinite(n)) return '—';
+  const r = Math.round(n);
+  return (r < 0 ? '-¥' : (r > 0 ? '+¥' : '¥')) + (Math.abs(r) / 100).toFixed(2);
+}
+
+/** 成本凭证状态一句话（商家只看到自己的申报与平台核验结论；不展示任何平台内部评估字段） */
+function evidenceLine(batch) {
+  const ev = batch && batch.costEvidence;
+  if (!ev || typeof ev !== 'object') return '';
+  const label = ev.typeLabel || ev.type || '成本凭证';
+  const ref = ev.referenceNo ? '（' + ev.referenceNo + '）' : '';
+  if (ev.status === 'pending') return '成本凭证待平台核验：' + label + ref + '；核验通过前该批不发放保底，通过后按完工锁定快照一次性补算';
+  if (ev.status === 'auto_passed') return '成本凭证自动核对全部通过：' + label + ref + '（待平台人工确认；确认前不发放保底，确认通过后按完工锁定快照一次性补算）';
+  if (ev.status === 'verified') return '成本凭证已核验：' + label + ref;
+  if (ev.status === 'rejected') return '成本凭证已驳回' + ref + (ev.rejectReason ? '：' + ev.rejectReason : '') + '；不发放补贴，可重新提交有效凭证（仅档案更正）';
+  return '';
+}
+
+/** 每批小批保底经济展示（纯展示；缺失成本 / 成本未核验不补、不显示虚构数字；不展示任何平台侧评估字段） */
+function economicsNode(eco, batch) {
+  if (!eco || typeof eco !== 'object') return null;
+  const missing = eco.costMissing === true || eco.preSubsidyProfitCents === null || eco.preSubsidyProfitCents === undefined;
+  const facts = [
+    h('span', { 'data-econ': 'subsidy' }, '保底补贴 ', h('strong', null, yuanText(eco.subsidyCents || 0))),
+    h('span', { 'data-econ': 'pre-profit' }, '保底前利润 ', h('strong', null, missing ? '—' : signedYuanText(eco.preSubsidyProfitCents))),
+    h('span', { 'data-econ': 'net-profit' }, '保底后净结果 ', h('strong', null, missing ? '—' : signedYuanText(eco.netProfitCents)), '（演示）'),
+    h('span', { 'data-econ': 'uncovered' }, '未覆盖亏损 ', h('strong', null, yuanText(eco.uncoveredLossCents || 0))),
+  ];
+  const notes = [];
+  if (eco.reason === 'COST_EVIDENCE_REQUIRED') notes.push('未提交成本凭证：不发放保底补贴（仅平台已核验的批次成本可补；请在商品管理提交成本凭证，平台核验通过后按完工锁定快照一次性补算）');
+  else if (eco.reason === 'COST_REJECTED') notes.push('成本凭证已被平台驳回：不发放保底补贴；可重新提交有效凭证（仅档案更正，不重算已锁定补贴）');
+  else if (eco.reason === 'COST_RESTRICTED') notes.push('自报批次成本受限期内：不采用自报成本，暂不发放保底补贴（仅平台已核验的批次成本可补）');
+  else if (eco.reason === 'COST_UNVERIFIED' || eco.costUntrusted === true) notes.push('成本凭证待平台核验/待平台人工确认：核验通过前不发放保底；通过后按完工锁定快照一次性补算（仅已核验的批次成本可补）');
+  else if (missing) notes.push('暂无可用成本：无法核算保底（不填 0、不发放补贴）');
+  if (eco.eligible && eco.annualIndex) notes.push('年度第 ' + eco.annualIndex + ' 个合格完工批');
+  if (eco.eligible && eco.capped) notes.push('亏损超过当批封顶，仅补到封顶，剩余为未覆盖亏损');
+  if (eco.eligible && !(eco.subsidyCents > 0)) notes.push('盈利或无需补贴');
+  if (!eco.eligible && eco.reason && eco.reason !== 'COST_MISSING' && eco.reason !== 'COST_EVIDENCE_REQUIRED' && eco.reason !== 'COST_UNVERIFIED' && eco.reason !== 'COST_REJECTED' && eco.reason !== 'COST_RESTRICTED') notes.push(eco.reasonLabel || eco.reason);
+  if (eco.refundAdjusted === true) notes.push('已按当前退款情况剔除退款订单行（补贴不高于原锁定额、不因退款增加）');
+  const evNote = evidenceLine(batch);
+  if (evNote) notes.push(evNote);
+  if (batch && batch.status === BATCH_STATUS.done) notes.push('已完工成本锁定：后续修改成本仅作档案更正，不重算已锁定补贴');
+  return h(
+    'div',
+    { class: 'factory-batch__economics', 'data-role': 'batch-economics', 'data-eligible': eco.eligible ? '1' : '0', 'data-reason': eco.reason || '' },
+    h('div', { class: 'factory-batch__facts' }, ...facts),
+    notes.length ? h('p', { class: 'factory-hint', 'data-role': 'batch-economics-note' }, '小批保底：' + notes.join('；') + '。') : null,
+  );
+}
+
 function batchNode(batch, now) {
   const status = batch.status;
   const canStart = status === BATCH_STATUS.queued;
@@ -434,6 +518,7 @@ function batchNode(batch, now) {
         ? h('span', null, '良品 ', h('strong', null, String(batch.goodQty)), ' · 不良 ', h('strong', null, String(batch.defectQty)), ' · 已入库 ', h('strong', null, String(batch.restockedQty)))
         : null,
     ),
+    economicsNode(batch.economics, batch),
     reportProgressNode(batch),
     sourceNodes(batch),
     h(
@@ -601,10 +686,46 @@ export function mount(el, params = {}, ctx = {}) {
     list2.forEach((row) => host.appendChild(planNode(row)));
   };
 
+  /** 小批保底计划卡片（制度 B v2）：年份/额度/已用/剩余/已获补贴/保底后净结果 + 成本未核验/退款调整/超额提示（仅商家可见口径） */
+  const renderEconomics = (eco) => {
+    const host = qs('[data-role="factory-economics-body"]', page);
+    const yearNode = qs('[data-role="factory-economics-year"]', page);
+    if (!host) return;
+    clear(host);
+    if (!eco || typeof eco !== 'object') {
+      if (yearNode) yearNode.textContent = '暂无数据';
+      host.appendChild(h('p', { class: 'factory-hint' }, '暂无小批保底数据（需要批次/订单流入后自动生成）。'));
+      return;
+    }
+    if (yearNode) yearNode.textContent = String(eco.year || '') + ' 年 · 自然年额度 ' + eco.quota + ' 批（演示）';
+    const metric = (role, label, value) => h('div', { class: 'factory-stat', 'data-role': role },
+      h('span', { class: 'factory-stat__label' }, label),
+      h('span', { class: 'factory-stat__value' }, value));
+    host.appendChild(h('div', { class: 'factory-overview', 'data-role': 'factory-economics-metrics' },
+      metric('economics-quota', '年度额度', String(eco.quota) + ' 批'),
+      metric('economics-used', '已用额度', String(eco.usedQuota) + ' 批（合格批次 ' + eco.eligibleCount + ' / 已完工 ' + eco.doneBatchCount + '）'),
+      metric('economics-remaining', '剩余额度', String(eco.remainingQuota) + ' 批'),
+      metric('economics-subsidy', '已获补贴', yuanText(eco.totalSubsidyCents)),
+      metric('economics-net', '保底后净结果', signedYuanText(eco.totalNetProfitCents) + '（已完工批次合计·演示）'),
+      metric('economics-uncovered', '未覆盖亏损', yuanText(eco.uncoveredLossCents)),
+    ));
+    const notes = [];
+    if (eco.guaranteedBreakEvenCount) notes.push('保底补足至盈亏平衡 ' + eco.guaranteedBreakEvenCount + ' 批');
+    if (eco.cappedCount) notes.push('触发单批封顶 ' + eco.cappedCount + ' 批');
+    if (eco.costMissingCount) notes.push('缺成本 ' + eco.costMissingCount + ' 批（不核算、不补贴；提交成本凭证并经平台核验后方可用于保底）');
+  if (eco.costUntrustedCount) notes.push('待核验 / 已驳回 / 未提交凭证 ' + eco.costUntrustedCount + ' 批（不补贴；仅已核验凭证可补，核验通过后按完工锁定快照一次性补算）');
+    if (eco.refundAdjustedCount) notes.push('已按退款调整 ' + eco.refundAdjustedCount + ' 批（剔除退款收入与数量，补贴不增加）');
+    if (eco.noRevenueCount) notes.push('无有效收入 ' + eco.noRevenueCount + ' 批（不补贴）');
+    if (eco.outOfQuotaCount) notes.push('超出年度 13 批额度 ' + eco.outOfQuotaCount + ' 批（不保底，建议集单合批）');
+    notes.push('全部为本地演示记账（不真实打款/补贴）；固定换线费默认 ¥60/批，单批补贴封顶按平台当期保底规则执行；已完工批次按锁定快照结算，后续改成本不重算补贴');
+    host.appendChild(h('p', { class: 'factory-hint', 'data-role': 'factory-economics-notes' }, notes.join('；') + '。'));
+  };
+
   const paint = (data) => {
     latest = data;
     renderStats(page, data.stats);
     renderClock(page, data.clock);
+    renderEconomics(data.economics);
     renderLinkage(page, data.linkage, showEmpty);
     if (data.productionPlan) renderProductionPlan(data.productionPlan, data.productionPlanTotals);
 
@@ -836,6 +957,13 @@ export function mount(el, params = {}, ctx = {}) {
     on(page, 'click', async (event) => {
       const target = event.target;
       if (!target.closest) return undefined;
+
+      // 制度C：跳到履约与售后工作台（商家侧发货 / 售后）
+      if (target.closest('[data-action="go-fulfillment"]')) {
+        event.preventDefault();
+        navigate('#/fulfillment');
+        return undefined;
+      }
 
       // 计划时钟：**推进全部账号**（生产端是全局视角），写入一律经 plan-api（时钟键归它所有）；
       // 推进后重新 ingestOrders() 再刷新概览，形成「推进 → 下单 → 流入阶段 3 → 阶段 2」闭环。

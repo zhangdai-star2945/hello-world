@@ -101,7 +101,7 @@ const productionApi = (await import('../src/js/api/production-api.js')).default;
 const { local: localStore } = await import('../src/js/api/storage.js');
 const { STORAGE_KEYS, storageKey } = await import('../src/js/core/constants.js');
 const { PLAN_ACTION, PLAN_STATUS, createCondition } = await import('../src/js/core/plan.js');
-const { evaluateCondition, evaluateConditions } = await import('../src/js/core/plan-engine.js');
+const { evaluateCondition, evaluateConditions, protectedUnitPriceCents } = await import('../src/js/core/plan-engine.js');
 const { marketSnapshot } = await import('../src/js/core/market.js');
 
 const BUYER = { phone: '13800138000', password: 'Sxg12345' };
@@ -178,7 +178,11 @@ group('步骤 1 · 买家建任务 → 推进计划时钟 → 条件达标 → �
 const product = productOf(PRODUCT_ID);
 assert.ok(product, '演示目录必须包含 ' + PRODUCT_ID);
 const specId = ((product.specs || [])[0] || {}).id || '';
-const priceAt = (day) => snapshotOf(product, day, specId).priceCents;
+/* 计划保价（消费者保障 2026-12-24）：定期购的条件求值与成交单价一律取 min(市场模拟价, 当期目录/规格价)，
+   保留市场低价机会、不高于目录价。这里的 priceAt 即「保价成交价」口径（不再直接用裸市场价）。 */
+const catalogPriceCents = Number(product.priceCents) + Number((((product.specs || []).find((item) => item.id === specId)) || {}).priceDeltaCents || 0);
+const marketPriceAt = (day) => snapshotOf(product, day, specId).priceCents;
+const priceAt = (day) => protectedUnitPriceCents(marketPriceAt(day), catalogPriceCents);
 /* 阈值取「第 1 天市价 − 200 分」：只要第 1 天没达标，保证第 0/1 天的周期点都被拦住，
    从而留下可验证的 condition-unmet 记录；若太苛刻就退回「第 0 天 − 100 分」。 */
 const thresholdStrict = priceAt(1) - 200;
@@ -231,7 +235,7 @@ await itAsync('建「每隔 1 天 + 到手价 ≤ 阈值」的自动档任务', 
   assert.equal(created.ok, true, created.error && created.error.message);
   autoPlanId = created.data.plan.id;
   assert.equal(created.data.plan.status, PLAN_STATUS.active);
-  log('任务 ' + autoPlanId + ' · 第 0 天市价 ' + yuan(priceAt(0)) + ' / 阈值 ' + yuan(priceThreshold)
+  log('任务 ' + autoPlanId + ' · 第 0 天保价成交价 ' + yuan(priceAt(0)) + '（裸市价 ' + yuan(marketPriceAt(0)) + '，目录价 ' + yuan(catalogPriceCents) + '）/ 阈值 ' + yuan(priceThreshold)
     + '（首次达标在第 ' + firstOrderDayExpected + ' 天，' + yuan(priceAt(firstOrderDayExpected)) + '）');
 });
 
@@ -258,7 +262,7 @@ await itAsync('条件未达标前一笔订单都不下，且留下 condition-unm
   log('推进到第 ' + (firstOrderDayExpected - 1) + ' 天：订单 0 笔，执行记录 ' + unmetInCheck + ' 条 condition-unmet');
 });
 
-await itAsync('价格首次达标当天自动下单，金额等于该周期当日市价', async () => {
+await itAsync('价格首次达标当天自动下单，金额等于该周期当日保价成交价 min(市价, 目录价)', async () => {
   const advanced = await planApi.advanceClock(1);
   assert.equal(advanced.ok, true);
   assert.ok(advanced.data.ranCheck, '推进时钟必须顺带跑一次检查');
@@ -270,11 +274,12 @@ await itAsync('价格首次达标当天自动下单，金额等于该周期当�
   assert.equal(order.status, 'paid');
   assert.equal(order.source.type, 'plan');
   assert.equal(order.source.planId, autoPlanId);
-  assert.equal(order.totalCents, QTY_PER_ORDER * priceAt(firstOrderDay), '订单金额必须等于该周期当日的市场价 × 数量');
+  assert.equal(order.totalCents, QTY_PER_ORDER * priceAt(firstOrderDay), '订单金额必须等于该周期当日的保价成交价 min(市价, 目录价) × 数量');
+  assert.ok(order.totalCents <= QTY_PER_ORDER * catalogPriceCents, '计划保价：自动下单成交金额不得高于目录价 × 数量');
   assert.equal(order.itemsCount, QTY_PER_ORDER);
   assert.equal(order.createdAt, advanceClockBase + firstOrderDay * 86400000, '下单时刻必须落在该周期点上');
   log('自动下单 ' + order.id + ' · ' + order.itemsCount + ' 件 · ' + yuan(order.totalCents)
-    + '（第 ' + firstOrderDay + ' 天市价 ' + yuan(priceAt(firstOrderDay)) + '）');
+    + '（第 ' + firstOrderDay + ' 天保价成交价 ' + yuan(priceAt(firstOrderDay)) + '，裸市价 ' + yuan(marketPriceAt(firstOrderDay)) + '）');
 });
 
 await itAsync('待确认档：生成待确认单 → 确认 → 第二笔订单（为多单合并准备来源）', async () => {

@@ -13,6 +13,7 @@ import {
   computeNextRun,
   conditionLabel,
   runWindow,
+  buildPriceGuarantee,
 } from './plan.js';
 import { CONDITION_MODE } from './constants.js';
 
@@ -23,6 +24,52 @@ const yuan = (cents) => {
 };
 
 const daysBetween = (fromTs, toTs) => (Number(toTs) - Number(fromTs)) / DAY_MS;
+
+/**
+ * 计划保价（平台保障）：成交单价 = min(市场模拟价, 当期目录/规格价)，不低于 0；保留市场低价机会。
+ * 目录/规格价不可得（非有限数 / 负数 / null）时回退原逻辑，直接采用市场价。
+ * @param {number} marketPriceCents 市场模拟价（或待确认单原单价）
+ * @param {number|null|undefined} catalogPriceCents 当期目录/规格价
+ */
+export function protectedUnitPriceCents(marketPriceCents, catalogPriceCents) {
+  const market = Math.max(0, Math.round(Number(marketPriceCents) || 0));
+  if (catalogPriceCents === null || catalogPriceCents === undefined) return market;
+  const catalog = Number(catalogPriceCents);
+  if (!Number.isFinite(catalog) || catalog < 0) return market;
+  return Math.max(0, Math.min(market, Math.round(catalog)));
+}
+
+/**
+ * 把市场快照转成「保价后的有效行情」：条件求值与成交都以 priceCents（保价后）为准，
+ * 同时保留 marketPriceCents（保价前）/ catalogPriceCents / priceProtected 供审计与页面展示。
+ */
+export function applyPriceProtection(market, catalogPriceCents) {
+  if (!market) return market;
+  const raw = Math.max(0, Math.round(Number(market.priceCents) || 0));
+  const catalog = catalogPriceCents === null || catalogPriceCents === undefined
+    ? null
+    : (Number.isFinite(Number(catalogPriceCents)) && Number(catalogPriceCents) >= 0 ? Math.round(Number(catalogPriceCents)) : null);
+  const priceCents = protectedUnitPriceCents(raw, catalog);
+  return {
+    ...market,
+    priceCents,
+    priceDeltaCents: priceCents - (Number(market.listPriceCents) || 0),
+    marketPriceCents: raw,
+    catalogPriceCents: catalog,
+    priceProtected: catalog !== null && raw > catalog,
+  };
+}
+
+/**
+ * 是否「无条件」：没有任何有效的价格/库存/评分等筛选。
+ * mode='none' 为无条件；或条件项为空 / 不含任何带 kind 的条件对象。
+ */
+export function isUnconditionalConditions(conditions) {
+  if (!conditions || typeof conditions !== 'object') return true;
+  if (conditions.mode === 'none') return true;
+  const items = Array.isArray(conditions.items) ? conditions.items : [];
+  return !items.some((item) => item && typeof item === 'object' && item.kind);
+}
 
 /**
  * 单条条件求值
@@ -86,6 +133,7 @@ export function evaluateCondition(condition, context = {}) {
  */
 export function evaluateConditions(plan, context = {}) {
   const conditions = (plan && plan.conditions) || { mode: 'all', items: [] };
+  if (conditions.mode === 'none') return { ok: true, mode: 'none', results: [], matchedText: '无条件（按周期直接采购）' };
   const items = Array.isArray(conditions.items) ? conditions.items : [];
   const mode = conditions.mode === CONDITION_MODE.any ? CONDITION_MODE.any : CONDITION_MODE.all;
   if (!items.length) return { ok: true, mode, results: [], matchedText: '无条件（按周期直接采购）' };
@@ -102,11 +150,18 @@ export function evaluateConditions(plan, context = {}) {
  * 决策：把「是否该买、怎么买」算成一个可审计的结果
  * 优先级：暂停 → 无货 → 条件不满足 → 超预算 → 自动下单 → 待确认
  */
-export function decide({ plan, context = {}, unitPriceCents }) {
+export function decide({ plan, context = {}, unitPriceCents, catalogPriceCents }) {
   const qty = Math.max(1, Math.round(Number(plan && plan.qty) || 1));
-  const unit = Math.max(0, Math.round(Number(unitPriceCents) || 0));
+  const rawUnit = Math.max(0, Math.round(Number(unitPriceCents !== undefined ? unitPriceCents : (context.market ? context.market.priceCents : 0)) || 0));
+  const catalog = catalogPriceCents === null || catalogPriceCents === undefined
+    ? null
+    : (Number.isFinite(Number(catalogPriceCents)) && Number(catalogPriceCents) >= 0 ? Math.round(Number(catalogPriceCents)) : null);
+  // 平台「计划保价」：条件求值与成交单价都按 min(市场价, 目录/规格价) 口径
+  const unit = protectedUnitPriceCents(rawUnit, catalog);
+  const effectiveMarket = context.market ? applyPriceProtection(context.market, catalog) : context.market;
+  const effectiveContext = context.market ? { ...context, market: effectiveMarket } : context;
   const total = unit * qty;
-  const evaluated = evaluateConditions(plan, context);
+  const evaluated = evaluateConditions(plan, effectiveContext);
   const guards = (plan && plan.guards) || {};
   const decision = {
     planId: plan ? plan.id : '',
@@ -121,6 +176,11 @@ export function decide({ plan, context = {}, unitPriceCents }) {
     qty,
     unitPriceCents: unit,
     totalCents: total,
+    marketPriceCents: rawUnit,
+    catalogPriceCents: catalog,
+    priceProtected: catalog !== null && rawUnit > catalog,
+    // V2-R6：决策审计里同时带出显式保价字段（与计划对象/API 输出的 priceGuarantee 同源同构）
+    priceGuarantee: buildPriceGuarantee(plan, catalog),
     message: '',
     day: context.day,
     at: context.nowTs,
@@ -165,7 +225,8 @@ export function isDueAt(plan, nowTs) {
  * 且上一次执行会推进 lastPurchasedAt（供「距上次采购满 N 天」条件使用）。
  *
  * @param {object} plan
- * @param {{ nowTs:number, baseTs:number, product:object, marketAt:(day:number)=>object, maxCycles?:number }} options
+ * @param {{ nowTs:number, baseTs:number, product:object, marketAt:(day:number)=>object, maxCycles?:number,
+ *           catalogPriceCents?:number|null }} options catalogPriceCents = 当期目录/规格价（计划保价上限；缺省回退原逻辑）
  * @returns {{ decisions:Array, nextRunAt:number, lastPurchasedAt:number|null, lastRunAt:number|null, cycles:number }}
  */
 export function planCycle(plan, options = {}) {
@@ -173,6 +234,9 @@ export function planCycle(plan, options = {}) {
   const baseTs = Number(options.baseTs) || 0;
   const maxCycles = Math.max(1, Math.min(PLAN_LIMITS.CATCH_UP_MAX, Math.round(Number(options.maxCycles) || PLAN_LIMITS.CATCH_UP_MAX)));
   const marketAt = typeof options.marketAt === 'function' ? options.marketAt : () => null;
+  const catalogAt = typeof options.catalogPriceAt === 'function'
+    ? options.catalogPriceAt
+    : (options.catalogPriceCents !== undefined && options.catalogPriceCents !== null ? () => options.catalogPriceCents : null);
   const decisions = [];
   // 注意：nextRunAt 为 null（一次性任务已执行完）时不得退化为 0，否则会被误判成「已到期」
   const rawNext = plan.nextRunAt;
@@ -190,17 +254,22 @@ export function planCycle(plan, options = {}) {
   while (cycles < maxCycles && nextRunAt - lead <= nowTs) {
     const day = Math.floor((nextRunAt - baseTs) / DAY_MS);
     const market = marketAt(day);
+    const catalog = catalogAt ? catalogAt(day) : null;
     const decision = decide({
       plan,
       context: { nowTs: nextRunAt, day, baseTs, product: options.product, market, plan, lastPurchasedAt },
       unitPriceCents: market ? market.priceCents : 0,
+      catalogPriceCents: catalog,
     });
     const window = runWindow({ ...plan, nextRunAt });
     decision.catchUp = nowTs > window.end;
     decision.nextRunAt = nextRunAt;
     decisions.push(decision);
-    if (decision.action !== 'skip') {
+    // 只有真正自动成交才推进「上次采购」；待确认（confirm）在用户确认前不视同已购
+    if (decision.action === 'auto') {
       lastPurchasedAt = nextRunAt;
+      lastRunAt = nextRunAt;
+    } else if (decision.action === 'confirm') {
       lastRunAt = nextRunAt;
     }
     cycles += 1;
@@ -216,4 +285,14 @@ export function duePlans(plans, nowTs) {
   return (Array.isArray(plans) ? plans : []).filter((plan) => isDueAt(plan, nowTs));
 }
 
-export default { evaluateCondition, evaluateConditions, decide, planCycle, duePlans, isDueAt };
+export default {
+  evaluateCondition,
+  evaluateConditions,
+  decide,
+  planCycle,
+  duePlans,
+  isDueAt,
+  protectedUnitPriceCents,
+  applyPriceProtection,
+  isUnconditionalConditions,
+};

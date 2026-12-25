@@ -25,6 +25,7 @@ import {
   isEmptyFilterValue,
   removeFilterItem,
   resolvePaging,
+  normalizeCatalogSort,
 } from '../core/constants.js';
 import { h, qs, on, clear } from '../core/dom.js';
 import api from '../api/mock-api.js';
@@ -39,7 +40,6 @@ import skeleton from '../components/skeleton.js';
 import sortBar from '../components/sort-bar.js';
 import toast from '../components/toast.js';
 
-const SORT_KEYS = SORT_OPTIONS.map((option) => option.key);
 /** 促销标签不是品类维度：二级分类派生时剔除（CR-02 §5.3「派生，不新增分类」） */
 const PROMO_TAG = '周末特惠';
 const FILTER_QUERY_KEYS = ['brands', 'price', 'min', 'max', 'tags'];
@@ -69,7 +69,8 @@ const subMatch = (product, name) => (Array.isArray(product.tags) ? product.tags 
 
 export function render(params = {}) {
   const query = params.query || {};
-  const sort = SORT_KEYS.indexOf(query.sort) >= 0 ? query.sort : 'default';
+  // 2026-12-24：排序展示项合并价格单按钮，但 URL 仍兼容旧值 price-asc / price-desc（normalizeCatalogSort）
+  const sort = normalizeCatalogSort(query.sort);
 
   return h(
     'div',
@@ -154,7 +155,7 @@ export function mount(el, params = {}, ctx = {}) {
 
   const query = params.query || {};
   let categoryId = (params.params && params.params.id) || '';
-  let sort = SORT_KEYS.indexOf(query.sort) >= 0 ? query.sort : 'default';
+  let sort = normalizeCatalogSort(query.sort);
   let value = filterValueFromQuery(query);
   let sub = String(query.sub || '');
   let page = Math.max(1, Math.trunc(Number(query.page) || 1));
@@ -833,6 +834,9 @@ export function mount(el, params = {}, ctx = {}) {
     role: 'sort-bar',
     onSelect: (key) => {
       if (key === sort) return;
+      sort = key;
+      // 先就地同步箭头 / active / aria（整页重渲染前也给即时反馈），再写 URL 重排
+      sortBar.update(sortHost, { value: key, options: SORT_OPTIONS });
       navigate(buildHash({ sort: key, page: 1 }), { replace: true });
     },
   });

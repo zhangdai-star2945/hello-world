@@ -25,12 +25,16 @@ import {
   CONDITION_KINDS,
   CONDITION_OPS,
   CONDITION_UNITS,
+  CONSUMER_PROTECTION_GUARANTEES,
   PLAN_LIMITS,
   SCHEDULE_KINDS,
   WEEKDAY_LABELS,
+  applyUnconditionalAutoPreset,
+  buildPriceGuarantee,
   conditionText,
   createCondition,
   createEmptyPlan,
+  isoWeekday,
   scheduleText,
   validatePlan,
 } from '../core/plan.js';
@@ -67,7 +71,24 @@ export function render(params = {}) {
     'div',
     { class: 'page__content plan-edit-page', dataset: { role: 'plan-edit', mode: isEdit ? 'edit' : 'create' } },
     h('h1', { class: 'page__title' }, isEdit ? '编辑定期采购任务' : '新建定期采购任务'),
-    h('p', { class: 'plan-edit__intro' }, '选好商品与周期，再设置触发条件；条件满足时按你选的动作执行。'),
+    h('p', { class: 'plan-edit__intro' }, '选好商品与周期即可创建：默认「无忧自动定期购」（无条件每周自动补货）；也可主动添加条件做条件型计划——条件不满足会跳过，不会补单。'),
+
+    // ⓪ 无忧自动定期购预设 + 聚火购消费者保障
+    h(
+      'section',
+      { class: 'card plan-edit__section plan-edit__preset', 'data-role': 'editor-protection', 'aria-label': '聚火购消费者保障与无忧自动定期购预设' },
+      h(
+        'div',
+        { class: 'section__head' },
+        h('h2', { class: 'section__title' }, '聚火购消费者保障 · 无忧自动定期购（推荐）'),
+        h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'preset-unconditional-auto' }, '无条件自动补货（推荐）'),
+      ),
+      h('p', { class: 'plan-edit__hint' },
+        '一键预设：清除价格 / 库存 / 评分等所有筛选条件，动作=自动下单，周期=每周，保留单次预算与自动下单上限硬保护。保存后到点即自动补货，可随时在定期购页暂停或取消。'),
+      h('p', { class: 'plan-edit__hint', 'data-role': 'editor-price-guarantee-policy' },
+        '显式保价字段：保存后计划对象带 priceGuarantee = { policy: "catalog-cap-v1", maxUnitPriceCents: 当期目录/规格价, appliesTo: ["auto","confirm"], active: true, source: "consumer-protection" }；计划列表显示「保价：≤目录价」徽标。auto 自动下单与 confirm 待确认均享保价（成交单价取市场价与目录价的较低者，市场低价日不抬价）。'),
+      h('ul', { class: 'consumer-protection__list' }, CONSUMER_PROTECTION_GUARANTEES.map((text) => h('li', { class: 'consumer-protection__item' }, text))),
+    ),
 
     // ① 商品
     h(
@@ -103,7 +124,7 @@ export function render(params = {}) {
         h('h2', { class: 'section__title' }, '③ 触发条件'),
         h('div', { class: 'condition-mode', 'data-role': 'cond-mode' }),
       ),
-      h('p', { class: 'plan-edit__hint' }, '一条条件都不加 = 按周期直接采购（不做判断）。最多 6 条。'),
+      h('p', { class: 'plan-edit__hint' }, '一条条件都不加 = 无条件按周期直接采购（不做判断）。添加价格/库存等条件后为「条件型计划」：条件不满足会跳过本次，不会补单。最多 6 条。'),
       h('ul', { class: 'condition-list', 'data-role': 'condition-list' }),
       h(
         'div',
@@ -202,8 +223,8 @@ export function mount(el, params = {}, ctx = {}) {
   let searchTimer = null;
   let searchToken = 0;
 
-  /** 草稿：唯一状态源，改动后只重渲染受影响的小区域 */
-  let draft = createEmptyPlan(userId, {});
+  /** 草稿：唯一状态源，改动后只重渲染受影响的小区域。新建默认 = 「无忧自动定期购」预设（无条件 + 每周 + 自动 + 预算保护） */
+  let draft = applyUnconditionalAutoPreset(createEmptyPlan(userId, {}), { weekday: isoWeekday(Date.now()) });
   let product = null;
   let pickerItems = [];
 
@@ -301,6 +322,10 @@ export function mount(el, params = {}, ctx = {}) {
     const spec = specs.find((item) => item.id === draft.specId) || specs[0] || null;
     const delta = spec ? Number(spec.priceDeltaCents) || 0 : 0;
     const listCents = product ? (Number(product.priceCents) || 0) + delta : null;
+    // V2-R6：显式保价字段随商品/规格（当期目录价）实时派生，供保存/试算/页面展示
+    const guarantee = buildPriceGuarantee({ action: draft.action }, listCents);
+    draft.priceGuarantee = guarantee;
+    const guaranteeMax = guarantee.maxUnitPriceCents === null ? '' : String(guarantee.maxUnitPriceCents);
     const title = (product && product.title) || (draft.product && draft.product.title) || '已选商品';
     const emoji = (product && product.emoji) || (draft.product && draft.product.emoji) || '🛍️';
     slots.product.appendChild(
@@ -316,6 +341,8 @@ export function mount(el, params = {}, ctx = {}) {
           listCents === null
             ? null
             : h('p', { class: 'plan-product__price' }, '目录价 ' + formatCents(listCents) + '（实际到手价随计划时钟波动）'),
+          h('p', { class: 'plan-product__guarantee', 'data-role': 'editor-price-guarantee', 'data-policy': guarantee.policy, 'data-max-unit-cents': guaranteeMax, 'data-active': guarantee.active ? 'true' : 'false' },
+            (listCents === null ? '保价：≤目录价（目录价不可得时按市场价）' : '保价：≤目录价 ' + formatCents(listCents)) + ' · auto / confirm 均适用 · 市场更低价照常享受'),
         ),
         specs.length > 1
           ? h(
@@ -700,7 +727,7 @@ export function mount(el, params = {}, ctx = {}) {
     clear(slots.condList);
     const items = draft.conditions.items;
     if (!items.length) {
-      slots.condList.appendChild(h('li', { class: 'condition-list__empty' }, '暂无条件：到点后直接采购（不再判断行情）。'));
+      slots.condList.appendChild(h('li', { class: 'condition-list__empty' }, '暂无条件：无条件自动补货——到点后直接采购（不再筛选价格/库存，不会跳过）。'));
     } else {
       items.forEach((condition, index) => slots.condList.appendChild(buildConditionRow(condition, index)));
     }
@@ -759,8 +786,12 @@ export function mount(el, params = {}, ctx = {}) {
       toast.info('最多只能设置 ' + PLAN_LIMITS.MAX_CONDITIONS + ' 个条件');
       return;
     }
+    // 从「无条件」切回条件型：条件不满足会跳过本次，不会补单
+    if (draft.conditions.mode === 'none') draft.conditions.mode = 'all';
     draft.conditions.items.push(createCondition('price'));
+    renderConditionMode();
     renderConditionList();
+    toast.info('已添加条件：条件型计划在条件不满足时会跳过本次，不会补单');
     const index = draft.conditions.items.length - 1;
     const select = qs('[data-action="cond-kind"][data-index="' + index + '"]', slots.condList);
     if (select) select.focus();
@@ -777,7 +808,7 @@ export function mount(el, params = {}, ctx = {}) {
   const renderConditionMode = () => {
     if (!slots.condMode) return;
     clear(slots.condMode);
-    for (const [mode, label] of [['all', '全部满足'], ['any', '任一满足']]) {
+    for (const [mode, label] of [['none', '无条件（不筛选）'], ['all', '全部满足'], ['any', '任一满足']]) {
       slots.condMode.appendChild(
         h(
           'button',
@@ -794,9 +825,32 @@ export function mount(el, params = {}, ctx = {}) {
   };
 
   const setConditionMode = (mode) => {
-    if (mode !== 'all' && mode !== CONDITION_MODE.any) return;
+    if (mode !== 'none' && mode !== 'all' && mode !== CONDITION_MODE.any) return;
+    if (mode === 'none') {
+      // 无条件（不筛选）：清空全部筛选条件
+      draft.conditions = { mode: 'none', items: [] };
+      renderConditionMode();
+      renderConditionList();
+      return;
+    }
     draft.conditions.mode = mode;
     renderConditionMode();
+  };
+
+  /** 一键预设「无条件自动补货（推荐）」：清除所有筛选条件、动作 auto、周期每周、保留预算/自动上限保护 */
+  const applyPreset = () => {
+    const next = applyUnconditionalAutoPreset(draft, {});
+    draft.schedule = next.schedule;
+    draft.conditions = next.conditions;
+    draft.action = next.action;
+    draft.guards = next.guards;
+    renderFields();
+    renderScheduleKinds();
+    renderScheduleParams();
+    renderConditionMode();
+    renderConditionList();
+    renderActionChips();
+    toast.success('已切换为「无条件自动补货（推荐）」：每周自动下单，不再筛选价格/库存，保留预算与自动上限保护');
   };
 
   /* ---------------------------- ④ 动作与预算 ---------------------------- */
@@ -823,6 +877,7 @@ export function mount(el, params = {}, ctx = {}) {
   const setAction = (value) => {
     if (value !== 'auto' && value !== 'confirm') return;
     draft.action = value;
+    draft.priceGuarantee = buildPriceGuarantee({ action: value }, draft.priceGuarantee && typeof draft.priceGuarantee === 'object' ? draft.priceGuarantee.maxUnitPriceCents : null);
     renderActionChips();
   };
 
@@ -868,7 +923,9 @@ export function mount(el, params = {}, ctx = {}) {
         'div',
         { class: 'plan-sim__head' },
         h('span', { class: 'plan-sim__day' }, '第 ' + (clock.day || 0) + ' 天' + (clock.dateText ? '（' + clock.dateText + '）' : '')),
-        h('span', { class: 'plan-sim__market' }, '到手价 ' + formatCents(market.priceCents || 0) + ' · ' + (market.inStock ? '库存 ' + market.stock + ' 件' : '缺货')),
+        h('span', { class: 'plan-sim__market' }, '到手价 ' + formatCents(market.priceCents || 0)
+          + (market.priceProtected ? '（计划保价：市场价 ' + formatCents(market.marketPriceCents || 0) + '，按目录价成交）' : '（计划保价：不高于目录价）')
+          + ' · ' + (market.inStock ? '库存 ' + market.stock + ' 件' : '缺货')),
       ),
     );
     slots.sim.appendChild(
@@ -952,6 +1009,7 @@ export function mount(el, params = {}, ctx = {}) {
       if (target.closest('[data-action="cancel"]')) return navigate('#/plans');
       if (target.closest('[data-action="save"]')) return save();
       if (target.closest('[data-action="simulate"]')) return simulate();
+      if (target.closest('[data-action="preset-unconditional-auto"]')) return applyPreset();
       if (target.closest('[data-action="pick-product"]')) return openPicker();
       if (target.closest('[data-action="close-picker"]')) return closePicker();
 
@@ -1031,7 +1089,10 @@ export function mount(el, params = {}, ctx = {}) {
     const raw = result.data.raw || result.data.plan;
     draft = createEmptyPlan(userId, { ...raw, id: planId, status: raw.status || 'active' });
     draft.action = raw.action === 'auto' ? 'auto' : 'confirm';
-    draft.conditions = { mode: raw.conditions && raw.conditions.mode === CONDITION_MODE.any ? CONDITION_MODE.any : CONDITION_MODE.all, items: ((raw.conditions && raw.conditions.items) || []).slice() };
+    const rawMode = raw.conditions && raw.conditions.mode;
+    draft.conditions = rawMode === 'none'
+      ? { mode: 'none', items: [] }
+      : { mode: rawMode === CONDITION_MODE.any ? CONDITION_MODE.any : CONDITION_MODE.all, items: ((raw.conditions && raw.conditions.items) || []).slice() };
     // 「指定日期」型任务用 offsetDays（plan-api.firstRunAt 读的就是它）
     draft.schedule.offsetDays = Math.max(0, Math.round(Number((raw.schedule && raw.schedule.offsetDays) || 0)) || 0);
     renderFields();
@@ -1059,6 +1120,10 @@ export function mount(el, params = {}, ctx = {}) {
           draft = createEmptyPlan(userId, { ...recommendation, id: '' });
           draft.qty = first.qty;
           draft.conditions = { mode: recommendation.conditions.mode, items: recommendation.conditions.items.map((item) => ({ ...item })) };
+          // 清单数量可能 >1：预算/自动上限补足到「目录价 × 清单数量」，保价范围内自动下单不被误降级
+          const unit = Number(recommendation.product && recommendation.product.catalogPriceCents) || 0;
+          const guardCents = Math.min(PLAN_LIMITS.BUDGET_MAX_CENTS, Math.max(draft.guards.budgetCents, unit * first.qty));
+          draft.guards = { budgetCents: guardCents, autoMaxCents: guardCents };
         }
         const rest = applied.data.items.length - 1;
         if (rest > 0) toast.info('已填入第 1 项，清单里还有 ' + rest + ' 项（计划一次只能买一种商品，可另建任务）');

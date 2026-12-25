@@ -9,6 +9,8 @@
  */
 import { STORAGE_KEYS } from '../core/constants.js';
 import { local, session as sessionStore } from './storage.js';
+import { registerEnterpriseIdentity } from './governance-api.js';
+import { DEMO_SHOP_ACCOUNTS, formatAccountNo, validateCorporateAccount } from '../core/corporate-account.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -141,7 +143,22 @@ export function submitEnterpriseCertification(form = {}) {
   };
   const list = readUsers().map((u) => (u && u.id === user.id ? { ...u, enterpriseProfile: profile } : u));
   writeUsers(list);
-  return ok({ profile, certified: true, identity: activeIdentityOf({ ...user, enterpriseProfile: profile }) });
+  // §1.5 企业认证同步做重名/同主体提醒与关联企业组标记（治理 sidecar；不影响认证成功）
+  let relatedNotice = null;
+  try {
+    const related = registerEnterpriseIdentity(user.id, {
+      enterpriseName, creditCode, legalName: contactName, contactName, address: profile.region || '', region: profile.region || '', contactPhone, certifiedAt: now,
+    });
+    if (related.ok) relatedNotice = { warnings: related.data.warnings || [], relatedGroupId: related.data.groupId || '', suspectedSameController: related.data.suspectedSameController === true, relatedEnterprises: related.data.relatedEnterprises || [] };
+  } catch (error) { /* 关联识别旁路，不影响认证主流程 */ }
+  return ok({
+    profile, certified: true, identity: activeIdentityOf({ ...user, enterpriseProfile: profile }),
+    ...(relatedNotice ? {
+      relatedWarning: relatedNotice.warnings.length ? ('首次提醒：' + relatedNotice.warnings.join('；')) : '',
+      relatedWarnings: relatedNotice.warnings, relatedGroupId: relatedNotice.relatedGroupId,
+      suspectedSameController: relatedNotice.suspectedSameController, relatedEnterprises: relatedNotice.relatedEnterprises,
+    } : {}),
+  });
 }
 
 /** 切换当前身份：personal / enterprise；企业需已认证；不动业务数据 */
@@ -163,4 +180,112 @@ export function switchIdentity(target) {
 
 export function listEnterpriseProfiles() { return readUsers().filter((u) => u && effectiveEnterpriseProfile(u.id)).map((u) => ({ userId: u.id, ...effectiveEnterpriseProfile(u.id) })); }
 
-export default { getIdentity, switchIdentity, submitEnterpriseCertification, isEnterpriseCertified, isEnterpriseSupply, effectiveEnterpriseProfile, activeIdentityOf, legacySupplierProfile, listEnterpriseProfiles };
+/* ------------------------------------------------------------------ *
+ * 对公银行账户（演示）：按企业账号独立保存，只读解析给支付页
+ * ------------------------------------------------------------------ */
+
+/** 独立的对公账户表（不写进企业档案/用户公开视图，避免 listEnterpriseProfiles 等把账户回显给他人） */
+export const CORPORATE_ACCOUNTS_KEY = 'sxg:corporate-accounts';
+
+function readCorporateAccounts() {
+  const raw = local.get(CORPORATE_ACCOUNTS_KEY, {});
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
+function cleanCorporateAccount(record) {
+  if (!record || typeof record !== 'object') return null;
+  const accountNo = String(record.accountNo || '');
+  return {
+    accountName: String(record.accountName || ''),
+    bankName: String(record.bankName || ''),
+    branchName: String(record.branchName || ''),
+    accountNo,
+    formattedAccountNo: formatAccountNo(accountNo),
+    demo: record.demo === true,
+    updatedAt: Number(record.updatedAt) || 0,
+  };
+}
+
+const enterpriseAccountKey = (userId) => 'enterprise:' + String(userId || '');
+
+/** 读取当前登录账号自己企业的对公账户（绝不返回其他企业的账户） */
+export function getCorporateAccount() {
+  const user = rawUser();
+  if (!user) return fail('UNAUTHORIZED', '请先登录');
+  const certified = Boolean(effectiveEnterpriseProfile(user.id));
+  const record = readCorporateAccounts()[enterpriseAccountKey(user.id)] || null;
+  return ok({ certified, canEdit: certified, account: cleanCorporateAccount(record) });
+}
+
+/** 保存当前登录账号自己企业的对公账户（须已完成企业认证；演示仅保存于本机） */
+export function saveCorporateAccount(input = {}) {
+  const user = rawUser();
+  if (!user) return fail('UNAUTHORIZED', '请先登录');
+  if (!effectiveEnterpriseProfile(user.id)) {
+    return fail('IDENTITY_ENTERPRISE_NOT_CERTIFIED', '请先完成企业认证（演示）后再填写对公账户', { field: 'certified' });
+  }
+  const checked = validateCorporateAccount(input || {});
+  if (!checked.ok) return fail('CORPORATE_ACCOUNT_INVALID', checked.message, { field: checked.field, errors: checked.errors });
+  const map = readCorporateAccounts();
+  const record = { ...checked.account, demo: false, updatedAt: Date.now() };
+  map[enterpriseAccountKey(user.id)] = record;
+  const written = local.set(CORPORATE_ACCOUNTS_KEY, map);
+  if (written === false && local.persistent) {
+    return fail('QUOTA_EXCEEDED', '本机存储空间不足，对公账户未能保存；请清理演示数据后重试', { field: 'corporateAccount' });
+  }
+  return ok({ account: cleanCorporateAccount(record) });
+}
+
+/** 清空当前登录账号自己企业的对公账户（清空后其商品买家会看到「尚未填写」） */
+export function clearCorporateAccount() {
+  const user = rawUser();
+  if (!user) return fail('UNAUTHORIZED', '请先登录');
+  const map = readCorporateAccounts();
+  delete map[enterpriseAccountKey(user.id)];
+  local.set(CORPORATE_ACCOUNTS_KEY, map);
+  return ok({ account: null });
+}
+
+/**
+ * 支付页只读解析：按订单卖家的 key 取展示名与预填对公账户。
+ *   · 'enterprise:<userId>' → 该企业自己填写的账户；未填写 → account:null, missing:true（绝不套用他人账户）；
+ *   · 'shop:<shopId>' → 四个种子演示店铺的**演示账户**（demo:true，明显非真实账号）。
+ * 不提供任何「列出全部账户」的接口。
+ */
+export function getSellerCheckout(sellerKeyInput) {
+  const key = String(sellerKeyInput || '').trim();
+  if (key.indexOf('shop:') === 0) {
+    const shopId = key.slice(5);
+    const demo = DEMO_SHOP_ACCOUNTS[shopId] || null;
+    if (!demo) return ok({ sellerKey: key, kind: 'shop', sellerName: '平台商家', account: null, demo: false, missing: true });
+    return ok({
+      sellerKey: key,
+      kind: 'shop',
+      sellerName: String(demo.accountName || '').replace(/（演示商户）$/, ''),
+      account: cleanCorporateAccount({ ...demo, updatedAt: 0 }),
+      demo: true,
+      missing: false,
+    });
+  }
+  if (key.indexOf('enterprise:') === 0) {
+    const uid = key.slice('enterprise:'.length);
+    const target = rawUser(uid);
+    const profile = target ? effectiveEnterpriseProfile(uid) : null;
+    const sellerName = String((profile && profile.enterpriseName) || (target && target.nickname) || '企业商家');
+    const record = readCorporateAccounts()[key] || null;
+    return ok({
+      sellerKey: key,
+      kind: 'enterprise',
+      sellerName,
+      account: cleanCorporateAccount(record),
+      demo: false,
+      missing: !record,
+    });
+  }
+  return fail('CORPORATE_SELLER_INVALID', '未知的卖家标识');
+}
+
+export default {
+  getIdentity, switchIdentity, submitEnterpriseCertification, isEnterpriseCertified, isEnterpriseSupply, effectiveEnterpriseProfile, activeIdentityOf, legacySupplierProfile, listEnterpriseProfiles,
+  getCorporateAccount, saveCorporateAccount, clearCorporateAccount, getSellerCheckout,
+};

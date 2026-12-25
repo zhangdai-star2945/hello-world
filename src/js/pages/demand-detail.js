@@ -19,10 +19,12 @@ import modal from '../components/modal.js';
 import institutionPicker from '../components/institution-picker.js';
 import proposals from '../components/demand-proposals.js';
 import productPanel from '../components/demand-product-panel.js';
+import listingImageUpload from '../components/listing-image-upload.js';
 import { formatCents } from '../core/money.js';
 import { formatDate } from './demands.js';
 import { classifyCategory, getDemandMeta, getReferencePrice } from '../api/governance-api.js';
 import identityApi from '../api/identity-api.js';
+import fulfillmentApi from '../api/demand-fulfillment-api.js';
 import {
   CERT_OPTIONS, HARDNESS, INVOICE_TYPES, PARAM_DIRECTIONS, SETTLEMENT_METHODS, STANDARD_TYPES, TAX_RATES, TEST_METHODS,
   labelOf, normalizeEnterpriseDemand,
@@ -43,6 +45,17 @@ const ACTION_LABEL = {
   'proposal-rejected': '需求方拒绝方案',
   'claim-closed': '需求方结束某家企业的协商',
   agreed: '双方敲定',
+  'fulfillment-created': '商品上架，进入履约交付期',
+  'demand-shipped': '供方标记已交付',
+  'demand-completed': '买方确认验收通过，成交最终生效',
+  'demand-auto-completed': '交付超期未验收，系统自动验收通过（保护供方）',
+  'demand-disputed': '买方提出交付异议，进入平台复核',
+  'dispute-buyer-win': '平台裁定买方胜诉：退款/台账作废（演示）',
+  'dispute-supplier-win': '平台裁定供方胜诉：视为验收通过，成交最终生效',
+  'demand-canceled-overdue': '供方超时未交付，买方无责取消',
+  'demand-overdue': '供方超期未交付，记延迟违约',
+  'canceled-breach': '成交后采购方取消，记违约',
+  'cancellation-breach-notice': '违约通知供方与平台（演示）',
   'product-generated': '生成需求商品',
   'cert-resubmitted': '重新提交合格证明',
   'review-passed': '平台合规审核通过，商品上架',
@@ -190,9 +203,27 @@ export function render() {
     { class: 'page__content demand-detail-page' },
     h(
       'section',
+      { class: 'card demand-next-step', 'data-role': 'demand-next-step-card', 'aria-live': 'polite' },
+      h('div', { class: 'section__head' },
+        h('h2', { class: 'section__title' }, '下一步行动'),
+        h('span', { class: 'tag tag--info', 'data-role': 'next-step-role' }, '加载中…')),
+      h('p', { class: 'demand-card__meta', 'data-role': 'next-step-title', style: 'font-weight:700;' }, '—'),
+      h('p', { class: 'demand-card__meta', 'data-role': 'next-step-hint', style: 'white-space:normal;line-height:1.6;' }, ''),
+      h('div', { class: 'gov-actions', 'data-role': 'next-step-actions' }),
+    ),
+    h(
+      'section',
       { class: 'card', 'data-role': 'demand-detail' },
       h('div', { class: 'section__head' }, h('h1', { class: 'section__title' }, '需求详情')),
       h('div', { 'data-role': 'demand-body' }, h('div', { class: 'skeleton skeleton--row' })),
+    ),
+    h(
+      'section',
+      { class: 'card', 'data-role': 'demand-fulfillment-card', hidden: true },
+      h('div', { class: 'section__head' },
+        h('h2', { class: 'section__title' }, '履约与验收（交付闭环）'),
+        h('span', { class: 'tag tag--info', 'data-role': 'fulfillment-stage-badge' }, '—')),
+      h('div', { 'data-role': 'fulfillment-body' }),
     ),
     h(
       'section',
@@ -221,6 +252,7 @@ export function render() {
 
 export function mount(el, params = {}) {
   let disposed = false;
+  let productUpload = null;
   const body = qs('[data-role="demand-body"]', el);
   const bidsCard = qs('[data-role="demand-bids-card"]', el);
   const bidsBody = qs('[data-role="bids-body"]', el);
@@ -228,8 +260,16 @@ export function mount(el, params = {}) {
   const productBody = qs('[data-role="product-body"]', el);
   const timelineCard = qs('[data-role="demand-timeline-card"]', el);
   const timelineBody = qs('[data-role="timeline-body"]', el);
+  const fulfillmentCard = qs('[data-role="demand-fulfillment-card"]', el);
+  const fulfillmentBody = qs('[data-role="fulfillment-body"]', el);
+  const fulfillmentBadge = qs('[data-role="fulfillment-stage-badge"]', el);
+  const nextStepCard = qs('[data-role="demand-next-step-card"]', el);
+  const nextStepRole = qs('[data-role="next-step-role"]', el);
+  const nextStepTitle = qs('[data-role="next-step-title"]', el);
+  const nextStepHint = qs('[data-role="next-step-hint"]', el);
+  const nextStepActions = qs('[data-role="next-step-actions"]', el);
   const id = (params && params.id) || (params && params.params && params.params.id) || '';
-  const state = { demand: null, product: null, productData: null, categories: [], expanded: false, editing: false };
+  const state = { demand: null, product: null, productData: null, fulfillmentData: null, nextStep: null, categories: [], expanded: false, editing: false };
 
   const loadCategories = async () => {
     const result = await api.getCategories();
@@ -243,6 +283,9 @@ export function mount(el, params = {}) {
     clear(body);
     body.appendChild(h('h2', { class: 'demand-card__title', 'data-role': 'demand-title' }, item.title));
     body.appendChild(h('span', { class: 'tag tag--' + (item.demandType === 'enterprise' ? 'info' : 'muted'), 'data-role': 'demand-type-badge' }, item.demandType === 'enterprise' ? '企业采购' : '个人需求'));
+    if (item.demandType === 'enterprise' && item.enterpriseDemand) {
+      body.appendChild(h('span', { class: 'tag tag--success', 'data-role': 'enterprise-compliance-badge' }, '企业合规采购'));
+    }
     body.appendChild(h('span', {
       class: 'tag tag--' + (item.expired ? 'muted' : item.status === DEMAND_STATUS.agreed || item.status === DEMAND_STATUS.listed ? 'success' : 'info'),
       'data-role': 'demand-status',
@@ -255,6 +298,13 @@ export function mount(el, params = {}) {
     body.appendChild(h('p', { class: 'demand-card__meta' },
       '分类：' + (item.categoryName || item.categoryId) + ' · 有效期至 ' + formatDate(item.expiresAt)
       + (item.requesterName ? ' · 发起方 ' + item.requesterName : '')));
+    if (item.demandType === 'enterprise') {
+      body.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'enterprise-compliance-hint' }, '企业合规采购 · 企业专业需求保障：A–F 完整专业采购文件与硬性参数响应，同等条件下优先提示/展示（不改价格排序根本）；专业数据回流治理与生产，守规企业不吃亏。'));
+    } else if (item.longTermExemption === true) {
+      body.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'personal-large-exemption-note' }, '个人大额长期自用豁免：已核验「无条件自动定期购+清单复购」资格（' + ((item.longTermExemptionBasis && (item.longTermExemptionBasis.summary || item.longTermExemptionBasis.policyVersion)) || 'long-term-self-use-v1') + '）；依据已留痕审计。'));
+    } else if (Math.trunc(Number(item.targetPriceCents) || 0) * Math.trunc(Number(item.targetQty) || 0) >= 1000000) {
+      body.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'personal-large-gate-note' }, '个人大额需求（目标额≥¥10,000）：仅长期自用（近况：无条件自动定期购真实自动订单≥1 + 清单复购真实已支付订单≥2，仅计未全额退款）可发布；否则请切换企业认证发布 A–F 企业合规采购，或先建立长期定期购/真实清单复购订单。'));
+    }
     body.appendChild(governanceHint(item));
     if (item.demandType === 'enterprise' && item.enterpriseDemand) body.appendChild(renderEnterpriseDoc(item));
     body.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'demand-claim-summary' },
@@ -292,6 +342,7 @@ export function mount(el, params = {}) {
       ? '治理：必需品 · 0 服务费（供应商提案须公开成本单价：成本≤报价，毛利率≤15%；不设用户限购）'
       : '治理：非必需 · 服务费按单笔成交额阶梯（<¥2,000 0bp；¥2,000–1万 30bp；1万–5万 50bp；≥5万 20bp；单笔封顶¥500、企业年度封顶¥2万，演示）');
     if (meta && meta.longTerm) lines.push('长期协议：已勾选（30 天锁量锁价；非必需费率 20bp，必需品 0；演示协议，不构成真实合同）');
+    if (meta && meta.longTermRequested === true && meta.longTermCommitmentOk === false) lines.push('长期协议优惠未生效：' + (meta.longTermRejectedReason || '约定期限≥3个月且预计月量>0（或双方确认）不满足，按普通费率') + '（演示）');
     if (ref) {
       lines.push('参考价：' + formatCents(ref.priceCents) + ' / ' + item.targetUnit + '（近 ' + ref.windowDays + ' 天同品类同单位最低成交价，样本 ' + ref.sampleCount + ' 笔；按 categoryId+unit 粗粒度，暂未细分 SKU）');
       if (item.targetPriceCents * 10000 > ref.priceCents * 10500) lines.push('⚠ 期望价高于参考价 5% 以上（highPrice 提示，不拒绝）');
@@ -396,6 +447,7 @@ export function mount(el, params = {}) {
 
   const paintProduct = () => {
     if (!productCard || !productBody) return;
+    if (productUpload) { try { productUpload.dispose(); } catch (error) { /* 忽略 */ } productUpload = null; }
     clear(productBody);
     const item = state.demand;
     const data = state.productData;
@@ -412,7 +464,16 @@ export function mount(el, params = {}) {
       reviewerNote: DEMO_REVIEWER_NOTE,
     });
     productCard.hidden = !node;
-    if (node) productBody.appendChild(node);
+    if (node) {
+      productBody.appendChild(node);
+      // 发布/编辑商品表单里的本地图片上传（最多 6 张、≤500KB/张、JPG/PNG/WEBP；编辑回显已有图片）
+      const uploadHost = qs('[data-role="listing-image-upload"]', node);
+      if (uploadHost) {
+        productUpload = listingImageUpload.mount(uploadHost, {
+          initial: data && data.product && Array.isArray(data.product.images) ? data.product.images : [],
+        });
+      }
+    }
   };
 
   const paintTimeline = () => {
@@ -430,12 +491,106 @@ export function mount(el, params = {}) {
         h('span', null, ACTION_LABEL[entry.action] || entry.action)))));
   };
 
+  /** V2-R6 顶部显著「下一步行动」卡：按当前阶段/履约子状态给出责任方、动作、提示与倒计时（纯函数 getDemandNextStep） */
+  const paintNextStep = () => {
+    if (!nextStepCard || !state.demand) return;
+    const step = bountyApi.getDemandNextStep(state.demand, { now: Date.now() });
+    state.nextStep = step;
+    nextStepCard.dataset.nextRole = step.role;
+    nextStepCard.dataset.nextAction = step.action;
+    nextStepCard.dataset.nextUrgency = step.urgency;
+    nextStepCard.dataset.nextTerminal = step.terminal ? '1' : '0';
+    nextStepCard.dataset.nextStage = step.stage;
+    if (nextStepRole) {
+      nextStepRole.textContent = '责任方：' + step.roleLabel;
+      nextStepRole.className = 'tag tag--' + (step.terminal ? 'success' : (step.urgency === 'overdue' ? 'warning' : 'info'));
+    }
+    if (nextStepTitle) nextStepTitle.textContent = step.title;
+    if (nextStepHint) nextStepHint.textContent = step.hint;
+    if (nextStepActions) {
+      clear(nextStepActions);
+      if (!step.terminal && step.action !== 'none') {
+        nextStepActions.appendChild(h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'next-step-jump', 'data-next-action': step.action }, '前往处理：' + step.actionLabel));
+      }
+    }
+  };
+
+  const fmtWhen = (ts) => {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    return new Date(n).toLocaleString('zh-CN');
+  };
+
+  /** R5 履约进度/交付/验收/争议操作区（买方、供方、平台同一卡片按角色显示按钮） */
+  const paintFulfillment = () => {
+    if (!fulfillmentCard || !fulfillmentBody) return;
+    clear(fulfillmentBody);
+    const item = state.demand;
+    const data = state.fulfillmentData;
+    const f = data && data.fulfillment ? data.fulfillment : null;
+    const stage = data ? data.stage : '';
+    const show = Boolean(data && (f || [DEMAND_STATUS.agreed, DEMAND_STATUS.pendingCert, DEMAND_STATUS.listed, DEMAND_STATUS.completed, DEMAND_STATUS.disputed].indexOf(item.status) >= 0 || (item.status === DEMAND_STATUS.canceled && item.acceptedProposal)));
+    fulfillmentCard.hidden = !show;
+    if (!show) return;
+    const label = data.stageLabel || (f ? f.status : stage);
+    if (fulfillmentBadge) fulfillmentBadge.textContent = label;
+    // 步骤条（移动端可换行）
+    const steps = Array.isArray(data.progressSteps) ? data.progressSteps : [];
+    const stepRow = h('div', { 'data-role': 'fulfillment-steps', style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 10px;' });
+    steps.forEach((step, index) => {
+      const mark = step.active ? ((step.key === 'completed' && step.done) ? '✓' : '●') : (step.done ? '✓' : '○');
+      const tone = step.done ? 'success' : (step.active ? 'info' : 'muted');
+      stepRow.appendChild(h('span', { class: 'tag tag--' + tone, 'data-step': step.key, 'data-step-state': step.done ? 'done' : (step.active ? 'current' : 'pending'), 'data-role': 'fulfillment-step-' + step.key, style: 'white-space:normal;line-height:1.4;' }, mark + ' ' + step.label));
+      if (index < steps.length - 1) stepRow.appendChild(h('span', { class: 'demand-card__meta', 'aria-hidden': 'true' }, '→'));
+    });
+    fulfillmentBody.appendChild(stepRow);
+    if (f) {
+      fulfillmentBody.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'fulfillment-meta' },
+        '履单状态：' + (data.stageLabel || f.status) + ' ｜ 上架：' + fmtWhen(f.listedAt) + ' ｜ 交付截止：' + fmtWhen(f.dueAt)
+        + (f.deliveredAt ? ' ｜ 交付时间：' + fmtWhen(f.deliveredAt) + ' ｜ 承运商：' + (f.carrier || '—') + ' ｜ 物流单号：' + (f.trackingNo || '—') : '')
+        + (f.deliveryNote ? ' ｜ 交付备注：' + f.deliveryNote : '')
+        + (f.deliveredAt ? ' ｜ 验收截止：' + fmtWhen(f.autoAcceptAt || (Number(f.deliveredAt) + 7 * 86400000)) : '')
+        + (f.acceptedAt ? ' ｜ 验收时间：' + fmtWhen(f.acceptedAt) + (f.autoAccepted ? '（系统自动验收）' : '（买方确认）') : '')
+        + (f.late ? ' ｜ ⚠ 本次交付超期，已记延迟违约' : ''), 'demand-card__meta gov-line gov-line--mono'));
+    } else {
+      fulfillmentBody.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'fulfillment-meta' },
+        item.status === DEMAND_STATUS.agreed ? '已达成：等待供方在「商品与合规审核」生成商品并上传证明；平台审核上架后进入交付期（默认 7 天内交付）。'
+          : (item.status === DEMAND_STATUS.pendingCert ? '待平台合规审核通过并上架；上架后自动生成待交付履约记录（dueAt=+7天）。' : '暂无履约记录。')));
+    }
+    if (f && f.dispute) {
+      const d = f.dispute;
+      fulfillmentBody.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'fulfillment-dispute-info' },
+        '交付异议：' + (d.status === 'open' ? '待平台复核' : '已裁定') + ' ｜ 原因：' + (d.reason || '—')
+        + (d.decision ? ' ｜ 裁定：' + (d.decision === 'buyer-win' ? '买方胜诉（退款/台账作废）' : '供方胜诉（视为验收通过）') : '')
+        + (d.resolvedAt ? ' ｜ 裁定时间：' + fmtWhen(d.resolvedAt) : '') + (d.note ? ' ｜ 备注：' + d.note : ''),
+        'demand-card__meta gov-line gov-line--mono'));
+    }
+    if (f && Array.isArray(f.events) && f.events.length) {
+      const eventBox = h('div', { 'data-role': 'fulfillment-events', style: 'margin:6px 0;' });
+      f.events.slice(-5).forEach((ev) => eventBox.appendChild(h('p', { class: 'demand-card__meta' }, '· ' + fmtWhen(ev.at) + ' ' + (ev.message || ev.type))));
+      fulfillmentBody.appendChild(eventBox);
+    }
+    const actions = [];
+    if (data.canShip) actions.push(h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'fulfillment-ship' }, '标记交付'));
+    if (data.canAccept) actions.push(h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'fulfillment-accept' }, '确认验收'));
+    if (data.canDispute) actions.push(h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'fulfillment-dispute' }, '提出异议'));
+    if (data.canCancelOverdue) actions.push(h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'fulfillment-cancel-overdue' }, '超时未交付 · 无责取消'));
+    if (data.canResolveDispute) {
+      actions.push(h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'fulfillment-resolve-buyer' }, '裁定买方胜诉（退款/作废）'));
+      actions.push(h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'fulfillment-resolve-supplier' }, '裁定供方胜诉（验收完成）'));
+    }
+    if (actions.length) fulfillmentBody.appendChild(h('div', { class: 'demand-card__actions', 'data-role': 'fulfillment-actions', style: 'display:flex;flex-wrap:wrap;gap:8px;' }, ...actions));
+    else fulfillmentBody.appendChild(h('p', { class: 'demand-card__meta', 'data-role': 'fulfillment-no-action' }, '当前没有待你处理的履约动作；可在此查看进度，等待对方操作或平台 SLA 自动处理。'));
+  };
+
   const paint = () => {
     if (!state.demand) return;
     paintHeader();
+    paintFulfillment();
     paintBids();
     paintProduct();
     paintTimeline();
+    paintNextStep();
   };
 
   const load = async () => {
@@ -448,6 +603,11 @@ export function mount(el, params = {}) {
     }
     state.demand = result.data.demand;
     state.productData = null;
+    state.fulfillmentData = null;
+    const fulfillmentResult = fulfillmentApi.getDemandFulfillment(id);
+    if (fulfillmentResult && fulfillmentResult.ok) state.fulfillmentData = fulfillmentResult.data;
+    // 履约状态可能已懒迁移（旧 listed 补齐 fulfillment），重新读取需求保证展示同步
+    if (state.fulfillmentData && state.fulfillmentData.fulfillment) state.demand = { ...state.demand, fulfillment: state.fulfillmentData.fulfillment };
     const status = state.demand.status;
     const wantsProduct = [DEMAND_STATUS.agreed, DEMAND_STATUS.pendingCert, DEMAND_STATUS.listed, DEMAND_STATUS.rejected].indexOf(status) >= 0;
     if (wantsProduct && !state.categories.length) await loadCategories();
@@ -465,10 +625,15 @@ export function mount(el, params = {}) {
     const form = qs('[data-role="demand-product-form"]', el);
     if (!form) return null;
     const issuerNode = qs('[data-role="institution-picker"]', form);
+    const taxNode = qs('[data-field="p-tax"]', form);
+    const uploadHost = qs('[data-role="listing-image-upload"]', form);
+    const uploadCtrl = uploadHost && uploadHost.__listingImageUpload ? uploadHost.__listingImageUpload : productUpload;
     return {
       title: valueOf(form, 'p-title'),
       categoryId: valueOf(form, 'p-category'),
       priceCents: yuanToCents(valueOf(form, 'p-price')),
+      taxIncluded: Boolean(taxNode && taxNode.checked),
+      images: uploadCtrl && uploadHost && uploadHost.__listingImageUpload === uploadCtrl ? uploadCtrl.images() : [],
       standardCode: valueOf(form, 'p-standard'),
       lotNo: valueOf(form, 'p-lot'),
       producedAt: dateToTs(valueOf(form, 'p-produced')),
@@ -487,6 +652,16 @@ export function mount(el, params = {}) {
   /* ---------------- 事件 ---------------- */
   const onClick = async (event) => {
     const target = event.target;
+    const jumpBtn = target.closest('[data-action="next-step-jump"]');
+    if (jumpBtn) {
+      const act = String(jumpBtn.dataset.nextAction || '');
+      const sel = (act === 'generate-product' || act === 'submit-cert') ? '[data-role="demand-product-card"]'
+        : (act === 'ship-demand' || act === 'accept-or-dispute' || act === 'resolve-dispute') ? '[data-role="demand-fulfillment-card"]'
+          : '[data-role="demand-bids-card"]';
+      const node = qs(sel, el);
+      if (node && !node.hidden) { node.scrollIntoView({ behavior: 'smooth', block: 'start' }); } else { toast.error('对应操作区尚未就绪，请稍候重试或刷新'); }
+      return;
+    }
     const claimButton = target.closest('[data-action="claim"]');
     if (claimButton) {
       const result = await bountyApi.claimBounty(claimButton.dataset.id);
@@ -508,14 +683,110 @@ export function mount(el, params = {}) {
       toast.success(isClaim ? '已认领并提交响应报价，等待需求方处理' : '响应方案已提交，等待需求方处理');
       return load();
     }
+    // R5 履约闭环动作
+    const shipBtn = target.closest('[data-action="fulfillment-ship"]');
+    if (shipBtn) {
+      modal.open({
+        title: '标记交付（供方）',
+        content: h('div', { 'data-role': 'fulfillment-ship-form' },
+          h('p', { class: 'demand-page__hint' }, '请填写承运商、物流单号与备注；提交后进入「已交付待买方验收」，买方超 7 天未验收将自动验收通过（保护供方，演示）。'),
+          h('label', { class: 'field' }, h('span', { class: 'field__label' }, '承运商'), h('input', { class: 'input', type: 'text', maxlength: '30', 'data-field': 'ship-carrier', placeholder: '例如 顺丰速运' })),
+          h('label', { class: 'field' }, h('span', { class: 'field__label' }, '物流单号'), h('input', { class: 'input', type: 'text', maxlength: '60', 'data-field': 'ship-tracking', placeholder: '例如 SF1234567890' })),
+          h('label', { class: 'field' }, h('span', { class: 'field__label' }, '交付备注（选填）'), h('input', { class: 'input', type: 'text', maxlength: '200', 'data-field': 'ship-note', placeholder: '批次/质检/送货安排等' }))),
+        confirmText: '确认交付',
+        onConfirm: async (dialog) => {
+          const result = await fulfillmentApi.shipDemand(id, { carrier: valueOf(dialog.body, 'ship-carrier'), trackingNo: valueOf(dialog.body, 'ship-tracking'), note: valueOf(dialog.body, 'ship-note') });
+          if (disposed) return false;
+          if (!result.ok) { toast.error(result.error.message); if (dialog && dialog.setError) dialog.setError(result.error.message); return false; }
+          toast.success('已标记交付' + (result.data.late ? '（已超交付期，系统已记延迟违约）' : '') + '，等待买方验收');
+          await load();
+          return true;
+        },
+      });
+      return;
+    }
+    if (target.closest('[data-action="fulfillment-accept"]')) {
+      const confirmed = await modal.confirm({
+        title: '确认验收通过？',
+        content: '确认后需求进入「已完成」：服务费/GMV/成交量/价格历史最终转正（演示）；供方服务费/台账从此生效。如商品有问题请点击「提出异议」而不是确认验收。',
+        confirmText: '确认验收通过', cancelText: '再想想',
+      });
+      if (disposed || !confirmed) return;
+      const result = await fulfillmentApi.confirmDemandAcceptance(id, { accepted: true, note: '' });
+      if (disposed) return;
+      if (!result.ok) return toast.error(result.error.message);
+      toast.success('验收通过，交易完成；服务费/成交量/价格历史已转正（演示）');
+      return load();
+    }
+    if (target.closest('[data-action="fulfillment-dispute"]')) {
+      modal.open({
+        title: '提出交付异议（买方）',
+        content: h('div', { 'data-role': 'fulfillment-dispute-form' },
+          h('p', { class: 'demand-page__hint' }, '提交后需求进入「争议中」，成交暂缓最终化，等待平台/治理角色复核裁定 buyer-win（退款/台账作废）或 supplier-win（视为验收通过）。'),
+          h('label', { class: 'field' }, h('span', { class: 'field__label' }, '异议原因（必填 2–300 字）'), h('textarea', { class: 'input', rows: '3', maxlength: '300', 'data-field': 'dispute-reason', placeholder: '例如 数量短缺 / 规格不符 / 包装破损等具体说明' }))),
+        confirmText: '提交异议',
+        onConfirm: async (dialog) => {
+          const result = await fulfillmentApi.raiseDemandDispute(id, { reason: valueOf(dialog.body, 'dispute-reason') });
+          if (disposed) return false;
+          if (!result.ok) { toast.error(result.error.message); if (dialog && dialog.setError) dialog.setError(result.error.message); return false; }
+          toast.success('交付异议已提交，等待平台复核');
+          await load();
+          return true;
+        },
+      });
+      return;
+    }
+    if (target.closest('[data-action="fulfillment-cancel-overdue"]')) {
+      const confirmed = await modal.confirm({
+        title: '供方超时未交付：确认无责取消？',
+        content: '供方超过交付期限未交付，买方无责取消：不扣买方信用、不记买方违约；台账/价格样本作废（演示），启航信用该需求次数返还，供方记延迟违约/信用扣分；通知双方与平台。',
+        confirmText: '确认无责取消', cancelText: '再等等供方', danger: true,
+      });
+      if (disposed || !confirmed) return;
+      const result = await fulfillmentApi.cancelOverdueDemand(id, { note: '买方超时未交付无责取消' });
+      if (disposed) return;
+      if (!result.ok) return toast.error(result.error.message);
+      toast.success('已按供方超时未交付取消（买方无责）；台账/价格样本作废，启航次数已返还（演示）');
+      return load();
+    }
+    const resolveBuyerBtn = target.closest('[data-action="fulfillment-resolve-buyer"]');
+    const resolveSupplierBtn = target.closest('[data-action="fulfillment-resolve-supplier"]');
+    if (resolveBuyerBtn || resolveSupplierBtn) {
+      const buyerWin = Boolean(resolveBuyerBtn);
+      const confirmed = await modal.confirm({
+        title: buyerWin ? '平台裁定：买方胜诉（退款/台账作废）？' : '平台裁定：供方胜诉（视为验收通过）？',
+        content: buyerWin
+          ? '裁定买方胜诉：全额退款演示记账、台账/GMV/服务费/成交量/价格样本无效、长期协议作废、供方违约信用 -15、启航该需求次数返还；通知双方（演示，不真实扣款）。'
+          : '裁定供方胜诉：视为买方验收通过，需求进入已完成；服务费/GMV/成交量/价格历史转正；通知双方（演示）。',
+        confirmText: buyerWin ? '裁定买方胜诉' : '裁定供方胜诉', cancelText: '再想想', danger: buyerWin,
+      });
+      if (disposed || !confirmed) return;
+      const result = await fulfillmentApi.resolveDemandDispute(id, { decision: buyerWin ? 'buyer-win' : 'supplier-win', note: buyerWin ? '平台复核：交付不符合约定' : '平台复核：供方交付符合约定', actor: 'platform' });
+      if (disposed) return;
+      if (!result.ok) return toast.error(result.error.message);
+      toast.success(buyerWin ? '平台已裁定买方胜诉：退款/台账作废/供方违约信用扣分（演示）' : '平台已裁定供方胜诉：验收通过，成交最终生效（演示）');
+      return load();
+    }
     const cancelButton = target.closest('[data-action="cancel"]');
     if (cancelButton) {
-      const confirmed = await modal.confirm({ title: '确认取消这条需求？', confirmText: '取消需求', cancelText: '再想想' });
+      const currentDemand = state.demand;
+      const isAgreed = currentDemand && (currentDemand.status === DEMAND_STATUS.agreed || currentDemand.status === 'agreed');
+      const confirmed = isAgreed
+        ? await modal.confirm({
+          title: '成交后取消将记违约！确认取消？',
+          content: '采购方信用分 −10 并记录 cancellationBreach；违约金按成交额 5% 封顶 ¥500（演示记账，不真实扣款）。供方服务费/GMV/成交量/价格历史样本/受影响复核/长期协议作废，启航信用该需求次数返还；对方向平台反馈。取消后不可恢复，请明确确认。',
+          confirmText: '确认取消并接受违约', cancelText: '再想想', danger: true,
+        })
+        : await modal.confirm({ title: '确认取消这条需求？', confirmText: '取消需求', cancelText: '再想想' });
       if (disposed || !confirmed) return;
       const result = await bountyApi.cancelBounty(cancelButton.dataset.id);
       if (disposed) return;
       if (!result.ok) return toast.error(result.error.message);
-      toast.success('需求已取消');
+      if (result.data && result.data.breach) {
+        toast.error('需求已取消并记违约：采购方信用 -' + result.data.creditPenalty + '，违约金演示记账 ' + formatCents(result.data.penaltyCents) + '；供方成交/服务费/价格样本已作废，启航次数已返还');
+      } else {
+        toast.success('需求已取消');
+      }
       return load();
     }
     const submitProposal = target.closest('[data-action="submit-proposal"]');
@@ -648,6 +919,7 @@ export function mount(el, params = {}) {
   load();
   return () => {
     disposed = true;
+    if (productUpload) { try { productUpload.dispose(); } catch (error) { /* 忽略 */ } productUpload = null; }
     el.removeEventListener('click', onClick);
     el.removeEventListener('input', onInput);
     el.removeEventListener('keydown', onKeydown);

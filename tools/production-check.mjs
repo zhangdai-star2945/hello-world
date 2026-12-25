@@ -12,7 +12,8 @@
  *   2) 假存储在清空时**只能 clear()**：给 length 定义属性会遮蔽 getter，local.keys() 从此返回空数组，
  *      而生产端「全局视角」完全依赖 local.keys() 枚举 sxg:orders:*，会导致 ingestOrders 永远 added=0。
  *   3) 订单号是**按账号 + 按天**生成的（SO + yyyyMMdd + 日序），同一天两个账号会撞号；
- *      用例里每张订单独占一个「天」，保证 orderId 全局唯一，去重键才可判读。
+ *      修复 B1 后生产端去重/分桶键 = userId|orderId|sourceLineId（复合键）。本用例仍让每张订单独占
+ *      一个「天」以保持人数可读；双账号同日同号的专项回归见 tools/production-integrity-check.mjs。
  *   4) 语义（task-6 起）：**接收即整合** —— ingestOrders() 接收订单行后当场整合为阶段 2 的 pooled
  *      按订单任务并把行置 grouped；generateTasks() **只做 2→1**，createdTasks 恒为 0。
  *      所以「静息态」= 已接收、未生成：pooledTasks > 0 且 queuedBatches === 0。
@@ -424,7 +425,7 @@ const PHONE_FACTORY = '13700137000';
 const PHONE_A = '13800138000';
 const PHONE_B = '13900139000';
 
-/** 每张订单独占一天，避免「同账号按日编号」跨账号撞号（orderId 是去重键的一半） */
+/** 每张订单独占一天（历史用例的可读性约定）；去重键已升级为 userId|orderId|sourceLineId（修复 B1） */
 let daySlot = 0;
 const nextAt = () => T0 + (daySlot += 1) * DAY;
 
@@ -502,7 +503,7 @@ async function seedOrder(phone, items, { planId = 'PL202610110001', planName = '
   return created.data.order;
 }
 
-/** 从存储里独立数一遍「应该流入生产端的订单行」（去重口径与 ingestOrders 相同） */
+/** 从存储里独立数一遍「应该流入生产端的订单行」（去重口径与 ingestOrders 相同：userId|orderId|sourceLineId） */
 function expectedLineIndex() {
   const keys = new Set();
   const orderIds = new Set();
@@ -510,12 +511,13 @@ function expectedLineIndex() {
   let qty = 0;
   for (const key of storageKeys()) {
     if (!key.startsWith('sxg:orders:')) continue;
+    const userId = key.slice('sxg:orders:'.length);
     const orders = JSON.parse(fakeLocal.backing.get(key));
     for (const order of orders) {
       if (!Array.isArray(order.items) || !order.items.length) continue;
       orderIds.add(order.id);
       for (const item of order.items) {
-        keys.add(order.id + '|' + (item.lineId || item.productId + ':' + item.specId));
+        keys.add(userId + '|' + order.id + '|' + (item.lineId || item.productId + ':' + item.specId));
         count += 1;
         qty += Math.max(1, Math.round(Number(item.qty) || 1));
       }
@@ -1345,7 +1347,17 @@ group('数据层 · 订单行窗口（MAX_LINES = ' + PRODUCTION_LIMITS.MAX_LINE
 await itAsync('窗口顶到上限：订单行被截到 MAX_LINES；>500 行后重复接收 added === 0、id 不复用（修复 A/B）', async () => {
   await freshEnv(PHONE_FACTORY);
   await productionApi.clearFactoryData();
-  const pairs = catalogPairs(1);
+  // 窗口用例需要同一批规格反复下单：优先选库存最充裕的商品，避免新增种子（如工业设备）低库存导致造单失败。
+  // 不改变被测的订单行窗口逻辑，只让夹具选择可持续供货的规格。
+  const widest = readProducts()
+    .map((product) => ({ product, stock: Number(product.stock ?? product.stockAvailable) || 0 }))
+    .sort((a, b) => b.stock - a.stock)[0];
+  const pairs = widest.product.specs.map((spec) => ({
+    productId: widest.product.id,
+    specId: spec.id,
+    qty: 1,
+    label: spec.label,
+  }));
   assert.ok(pairs.length >= 2, '目录应至少有 2 个规格组合');
   const ordersNeeded = Math.ceil((PRODUCTION_LIMITS.MAX_LINES + 8) / pairs.length);
   for (let i = 0; i < ordersNeeded; i += 1) {

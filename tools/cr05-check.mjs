@@ -652,12 +652,12 @@ async function buyViaCart(productId, specId, qty) {
   return { ok: order.ok, add, order };
 }
 
-await itAsync('① 种子销售批次：60 条、每规格 1 条、按商品聚合 sellableQty 严格 === product.stock', async () => {
+await itAsync('① 种子销售批次：78 条、每规格 1 条、按商品聚合 sellableQty 严格 === product.stock', async () => {
   await freshEnv(PHONE_A, { asFactory: false });
   const batches = saleBatches();
   const products = read('sxg:products');
   const specTotal = products.reduce((sum, item) => sum + ((item.specs || []).length), 0);
-  assert.equal(batches.length, 60, '种子销售批次应为 60 条（旧 18 商品 36 条 + 工业品 8×3 规格 24 条），实际 ' + batches.length);
+  assert.equal(batches.length, 78, '种子销售批次应为 78 条（旧 18 商品 36 条 + 工业品 8×3 规格 24 条 + 新增两类 6×3 规格 18 条），实际 ' + batches.length);
   assert.equal(batches.length, specTotal, '必须是「每规格 1 条」：批次 ' + batches.length + ' vs 规格 ' + specTotal);
 
   const perProduct = new Map();
@@ -677,7 +677,7 @@ await itAsync('① 种子销售批次：60 条、每规格 1 条、按商品聚�
       '种子证明也只能有 7 个白名单字段：' + batch.batchId);
     assert.ok(String((batch.cert || {}).fileName || '').endsWith('.pdf'), '证明附件必须是文件名：' + batch.batchId);
   }
-  console.log('    · 守恒：26 个商品 / 60 条批次 / 规格数 ' + specTotal + '，逐商品 sellable 之和 === stock');
+  console.log('    · 守恒：32 个商品 / 78 条批次 / 规格数 ' + specTotal + '，逐商品 sellable 之和 === stock');
 });
 
 it('①b 均分余数规则：余数加到**第一个规格**（p-3004/p-3005 的 stock 除以 3 个规格余 2，真实数据也覆盖该分支）', () => {

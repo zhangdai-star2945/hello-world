@@ -34,11 +34,14 @@ import {
   validateDemandProductDraft,
 } from '../core/demand-compliance.js';
 import { normalizeCert } from '../core/domain.js';
+import { sanitizeListingImages, validateListingMediaDraft } from '../core/listing-media.js';
 import { STORAGE_KEYS } from '../core/constants.js';
 import api from './mock-api.js';
 import { buildDemandProductRecord, productView } from './bounty-product-record.js';
 import { categoriesOf, categoryNameOf, currentUser, nowTs, readDemands, writeDemands } from './bounty-store.js';
 import { local } from './storage.js';
+// R5：listed 后接续履约交付/验收闭环（生成 fulfillment + 通知双方，不改旧 pending-cert/listed 判定）
+import { onDemandListed } from './demand-fulfillment-api.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -66,7 +69,7 @@ function readProducts() {
 }
 
 function writeProducts(list) {
-  local.set(STORAGE_KEYS.products, Array.isArray(list) ? list : []);
+  return local.set(STORAGE_KEYS.products, Array.isArray(list) ? list : []);
 }
 
 function readDemandById(id) {
@@ -93,7 +96,13 @@ function saveProduct(next) {
   if (index < 0) return false;
   const copy = list.slice();
   copy[index] = next;
-  writeProducts(copy);
+  const written = writeProducts(copy);
+  // 存储配额不足（降级到内存）时不假装保存成功：调用方据此提示用户
+  if (written === false && local.persistent) {
+    // 回滚内存降级区：失败后读到旧商品资料，不出现未持久化的修改
+    writeProducts(list);
+    return false;
+  }
   return true;
 }
 
@@ -187,6 +196,8 @@ export async function generateProduct(demandId, draft = {}) {
   const categories = categoriesOf();
   const error = validateDemandProductDraft(draft, { now, categoryIds: categories.map((item) => item.id) });
   if (error) return fail('DEMAND_PRODUCT_INVALID', error.message, { field: error.field });
+  const mediaError = validateListingMediaDraft({ taxIncluded: draft.taxIncluded, images: draft.images });
+  if (mediaError) return fail('DEMAND_PRODUCT_INVALID', mediaError.message, { field: mediaError.field });
 
   const auto = complianceAutoCheck({
     title: draft.title,
@@ -263,9 +274,13 @@ export async function resubmitCert(demandId, draft = {}) {
     lotNo: draft.lotNo !== undefined ? draft.lotNo : (product.lot ? product.lot.lotNo : ''),
     producedAt: draft.producedAt !== undefined ? draft.producedAt : (product.lot ? product.lot.producedAt : 0),
     cert: draft.cert !== undefined ? draft.cert : product.cert,
+    taxIncluded: draft.taxIncluded !== undefined ? draft.taxIncluded : product.taxIncluded,
+    images: draft.images !== undefined ? draft.images : product.images,
   };
   const error = validateDemandProductDraft(merged, { now, categoryIds: categories.map((item) => item.id) });
   if (error) return fail('DEMAND_PRODUCT_INVALID', error.message, { field: error.field });
+  const mediaError = validateListingMediaDraft({ taxIncluded: merged.taxIncluded, images: merged.images });
+  if (mediaError) return fail('DEMAND_PRODUCT_INVALID', mediaError.message, { field: mediaError.field });
 
   const auto = complianceAutoCheck({
     title: merged.title,
@@ -297,11 +312,15 @@ export async function resubmitCert(demandId, draft = {}) {
     standardCode: String(merged.standardCode || '').trim(),
     lot: { lotNo: String(merged.lotNo || '').trim(), producedAt: Number(merged.producedAt) || 0, validUntil: cert ? cert.validUntil : 0 },
     cert,
+    taxIncluded: merged.taxIncluded === true,
+    images: sanitizeListingImages(merged.images),
     standards: { national: String(merged.standardCode || '').trim(), quality: '', extra: '' },
     demandReview: { ...previous, attempts: nextAttempt, maxAttempts: DEMAND_LIMITS.certAttemptsMax, lastReason: '', history },
     updatedAt: now,
   };
-  saveProduct(nextProduct);
+  if (!saveProduct(nextProduct)) {
+    return fail('QUOTA_EXCEEDED', '本机存储空间不足，商品图片/含税声明未能保存；请减少图片数量或清理演示数据后重试', { field: 'images' });
+  }
 
   const nextDemand = {
     ...demand,
@@ -434,7 +453,13 @@ export async function reviewDemandProduct(productId, payload = {}) {
       ]),
     };
     saveDemand(nextDemand);
-    return ok({ action, product: productView(nextProduct, now), demandStatus: nextDemand.status, attempts });
+    // R5：上架成功后生成履约记录（pending-delivery / dueAt=+7天 / events）并通知买卖双方+平台
+    const fulfillmentResult = onDemandListed(nextDemand.id, { atMs: now, actor: guard.user.id });
+    return ok({
+      action, product: productView(nextProduct, now), demandStatus: nextDemand.status, attempts,
+      fulfillment: fulfillmentResult.ok ? fulfillmentResult.data.fulfillment : null,
+      fulfillmentNotifications: fulfillmentResult.ok ? fulfillmentResult.data.notifications : [],
+    });
   }
 
   /* ---------- 打回 ---------- */

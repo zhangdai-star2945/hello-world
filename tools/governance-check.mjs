@@ -35,7 +35,21 @@ const check = (name, cond, detail = '') => { if (cond) { passed += 1; return; } 
 const eq = (name, actual, expected) => check(name, JSON.stringify(actual) === JSON.stringify(expected), 'got ' + JSON.stringify(actual) + ', want ' + JSON.stringify(expected));
 const clearAll = () => { localStorage.clear(); sessionStorage.clear(); };
 async function login(phone, role) { localStorage.removeItem('sxg:session'); sessionStorage.clear(); const r = await api.loginByPassword({ phone, password: 'Sxg12345', remember: true }); if (role && r.ok && typeof api.setUserRole === 'function') await api.setUserRole(role); return r; }
-async function freshEnv(phone = '13800138000') { clearAll(); clock.clearSimClock(); mockMod.setNetworkDelay(0, 1); const seed = api.bootstrap(); const r = await login(phone); return { seed, r }; }
+/** §1.6 新口径：个人大额需求≥¥1万/近30天累计>¥3万须长期自用豁免；旧回归里的大额个人需求夹具先授予真实资格数据（无条件自动定期购+清单复购≥2次） */
+function grantLongTermEligibility(uid) {
+  const now = Date.now();
+  const appliedAt = now - 3600000;
+  localStorage.setItem('sxg:plans:' + uid, JSON.stringify([{ id: 'PL-GOV-LT', userId: uid, productId: 'p-1001', specId: 's-2jin', name: '无条件每周自动补货', status: 'active', action: 'auto', conditions: { mode: 'none', items: [] }, schedule: { kind: 'weekly', weekday: 4, monthDay: 1, everyDays: 7, offsetDays: 0, hour: 9, leadDays: 0 }, qty: 1, createdAt: now }]));
+  const item = [{ productId: 'p-1001', specId: 's-2jin', qty: 1, priceCents: 9900 }];
+  localStorage.setItem('sxg:orders:' + uid, JSON.stringify([
+    { id: 'ORD-GOV-A1', userId: uid, status: 'paid', createdAt: now - 1800000, totalCents: 9900, items: item, source: { type: 'plan', planId: 'PL-GOV-LT' } },
+    { id: 'ORD-GOV-T1', userId: uid, status: 'paid', createdAt: now - 1700000, totalCents: 9900, items: item, source: { type: 'cart' } },
+    { id: 'ORD-GOV-T2', userId: uid, status: 'paid', createdAt: now - 1600000, totalCents: 9900, items: item, source: { type: 'cart' } },
+  ]));
+  localStorage.setItem('sxg:template-attribution:' + uid, JSON.stringify([{ templateId: 'TPL-GOV-LT', templateName: '长期清单', templateCreatedAt: appliedAt - 1000, appliedAt, itemsSnapshot: [{ productId: 'p-1001', specId: 's-2jin', qty: 1 }], source: 'test-fixture' }]));
+  localStorage.setItem('sxg:order-templates:' + uid, JSON.stringify([{ id: 'TPL-GOV-LT', name: '长期清单', useCount: 2, createdAt: appliedAt - 1000 }]));
+}
+async function freshEnv(phone = '13800138000') { clearAll(); clock.clearSimClock(); mockMod.setNetworkDelay(0, 1); const seed = api.bootstrap(); const r = await login(phone); const uid = (r && r.data && r.data.user && r.data.user.id) || ('u-' + phone); if (r && r.ok) grantLongTermEligibility(uid); return { seed, r }; }
 
 console.log('\n[1] 政策 / 分类 / 费率阶梯');
 clock.clearSimClock();
@@ -164,9 +178,14 @@ const prop1Pid = prop1.data.proposal.id;
 await login('13800138000');
 const acc1 = await bounty.acceptProposal(r1Id, prop1Pid);
 check('acceptProposal 返回结构保持（demand/accepted/claims）', acc1.ok === true && acc1.data.accepted && Array.isArray(acc1.data.claims));
+/* R5：接受只记 provisional（不进参考价/最终GMV/服务费/成交量）；最终验收通过 finalizeDeal 才转正 */
+const prov1 = gov.getLedger({ includeVoid: true }).data.items.find((d) => d.demandId === r1Id);
+check('R5 accept 只记 provisional：status=provisional/feeCents=0/feeStatus=provisional-demo/quote 保留 50bp ¥100；不计 summary/不写价格历史/不加成交量', prov1 && prov1.status === 'provisional' && prov1.provisional === true && prov1.feeCents === 0 && prov1.feeStatus === 'provisional-demo' && prov1.feeRateBp === 50 && prov1.quotedFeeCents === 10000 && gov.getLedger().data.summary.deals === 0 && gov.getPriceHistory({ demandId: r1Id }).length === 0 && gov.getEnterpriseProfile('u-13700137000').volumeCents === 0);
+const fin1 = gov.finalizeDeal({ demandId: r1Id, atMs: Date.now() });
 const ledger1 = gov.getLedger().data;
 const deal1 = ledger1.items.find((d) => d.demandId === r1Id);
-check('成交落账：非必需 ¥20,000 → 50bp、¥100.00 服务费（accrued-demo）', deal1 && deal1.dealCents === 2000000 && deal1.feeRateBp === 50 && deal1.feeCents === 10000 && deal1.feeStatus === 'accrued-demo' && deal1.buyerId === 'u-13800138000' && deal1.merchantId === 'u-13700137000', JSON.stringify(deal1));
+check('R5 验收 finalizeDeal：provisional→confirmed、feeStatus=accrued-demo；重复 finalize 幂等 alreadyFinalized=true 不重复写价格/成交量', fin1.ok && fin1.data.deal.status === 'confirmed' && gov.finalizeDeal({ demandId: r1Id }).data.alreadyFinalized === true && gov.getPriceHistory({ demandId: r1Id }).length === 1 && gov.getEnterpriseProfile('u-13700137000').volumeCents === 2000000);
+check('成交落账（最终化）：非必需 ¥20,000 → 50bp、¥100.00 服务费（accrued-demo）', deal1 && deal1.status === 'confirmed' && deal1.dealCents === 2000000 && deal1.feeRateBp === 50 && deal1.feeCents === 10000 && deal1.feeStatus === 'accrued-demo' && deal1.buyerId === 'u-13800138000' && deal1.merchantId === 'u-13700137000', JSON.stringify(deal1));
 check('成交价历史写入（cat-snack/箱/100000）', gov.getPriceHistory({ categoryId: 'cat-snack', unit: '箱' }).some((p) => p.demandId === r1Id && p.priceCents === 100000));
 check('企业成交量统计累计', gov.getEnterpriseProfile('u-13700137000').volumeCents === 2000000);
 check('非长期协议不生成 longTermAgreements', gov.getLongTermAgreements().data.items.filter((a) => a.demandId === r1Id).length === 0);
@@ -184,8 +203,11 @@ check('hook：毛利率 14.29% ≤15% → 提案成功并记成本/毛利', pOk1
 const pIds = pOk1.data.proposal.id;
 await login('13800138000');
 const accE = await bounty.acceptProposal(e2Id, pIds);
-const dealE = accE.ok ? gov.getLedger().data.items.find((d) => d.demandId === e2Id) : null;
-check('hook：必需品成交 0 服务费（即使金额 ¥700,000）', accE.ok === true && dealE && dealE.dealCents === 70000000 && dealE.feeRateBp === 0 && dealE.feeCents === 0 && dealE.feeStatus === 'accrued-demo', JSON.stringify(dealE));
+const provE = accE.ok ? gov.getLedger({ includeVoid: true }).data.items.find((d) => d.demandId === e2Id) : null;
+check('R5 必需品 accept 只 provisional（feeCents=0、无价格历史、volume 仍只含前单）', accE.ok === true && provE && provE.status === 'provisional' && provE.feeRateBp === 0 && provE.feeCents === 0 && gov.getPriceHistory({ demandId: e2Id }).length === 0);
+const finE = accE.ok ? gov.finalizeDeal({ demandId: e2Id, atMs: Date.now() }) : null;
+const dealE = finE && finE.ok ? finE.data.deal : null;
+check('hook：必需品成交最终化后 0 服务费（即使金额 ¥700,000；confirmed/accrued-demo）', accE.ok === true && dealE && dealE.status === 'confirmed' && dealE.dealCents === 70000000 && dealE.feeRateBp === 0 && dealE.feeCents === 0 && dealE.feeStatus === 'accrued-demo', JSON.stringify(dealE));
 check('成交价历史写入必需品（参考价随模拟时钟）', gov.getReferencePrice({ categoryId: 'cat-staple', unit: '斤' }) && gov.getReferencePrice({ categoryId: 'cat-staple', unit: '斤' }).priceCents === 7000);
 /* 第二条必需品需求：不填成本 → GOV_COST_REQUIRED；填成本后报价高于参考价 7000 +5% → highPrice 标记 */
 const e3 = await bounty.publishBounty({ title: '治理测试 · 必需品成本未公开', categoryId: 'cat-staple', targetQty: 10, targetUnit: '斤', targetPriceCents: 8000 });
@@ -199,7 +221,7 @@ check('hook：补填成本后提案成功（毛利 12.5% ≤15%）且记 highPri
 
 /* --- 长期协议（30 天锁价锁量）hooks --- */
 await login('13800138000');
-const lt = await bounty.publishBounty({ title: '治理测试 · 长期零食协议', description: '勾选长期协议', categoryId: 'cat-snack', targetQty: 1, targetUnit: '箱', targetPriceCents: 100000, region: '上海市', longTerm: true, termDays: 30 });
+const lt = await bounty.publishBounty({ title: '治理测试 · 长期零食协议', description: '勾选长期协议（真实承诺：3个月/月量1箱）', categoryId: 'cat-snack', targetQty: 1, targetUnit: '箱', targetPriceCents: 100000, region: '上海市', longTerm: true, termDays: 30, longTermMonths: 3, monthlyQty: 1 });
 check('长期需求可发布（勾选 longTerm）', lt.ok === true, JSON.stringify(lt.error));
 const ltId = lt.data.demand.id;
 const ltMeta = gov.getDemandMeta(ltId);
@@ -210,8 +232,10 @@ const ltProp = await bounty.submitProposal(ltId, { priceCents: 100000, qty: 1, d
 check('长期需求认领+提案成功（目标额 ¥1,000 <¥10,000 不要求保证金）', ltClaim.ok === true && ltProp.ok === true, JSON.stringify(ltProp.error));
 await login('13800138000');
 const ltAcc = await bounty.acceptProposal(ltId, ltProp.data.proposal.id);
-const ltDeal = ltAcc.ok ? gov.getLedger().data.items.find((d) => d.demandId === ltId) : null;
-check('长期协议成交：非必需 20bp、¥1,000 → ¥2.00 服务费', ltDeal && ltDeal.longTerm === true && ltDeal.termDays === 30 && ltDeal.feeRateBp === 20 && ltDeal.feeCents === 200, JSON.stringify(ltDeal));
+const ltProv = ltAcc.ok ? gov.getLedger({ includeVoid: true }).data.items.find((d) => d.demandId === ltId) : null;
+const ltFin = ltAcc.ok ? gov.finalizeDeal({ demandId: ltId, atMs: Date.now() }) : null;
+const ltDeal = ltFin && ltFin.ok ? ltFin.data.deal : null;
+check('R5 长期协议接受 provisional（feeCents=0、quote 20bp ¥2.00）→ finalize 转正后 confirmed：非必需 20bp、¥1,000 → ¥2.00 服务费', ltProv && ltProv.status === 'provisional' && ltProv.feeCents === 0 && ltProv.quotedFeeCents === 200 && ltDeal && ltDeal.status === 'confirmed' && ltDeal.longTerm === true && ltDeal.termDays === 30 && ltDeal.feeRateBp === 20 && ltDeal.feeCents === 200, JSON.stringify(ltDeal || ltProv));
 const ltAgreement = gov.getLongTermAgreements().data.items.find((a) => a.demandId === ltId);
 check('生成 longTermAgreements（30 天锁量锁价）', ltAgreement && ltAgreement.termDays === 30 && ltAgreement.endsAt - ltAgreement.startsAt === 30 * DAY && ltAgreement.priceCents === 100000 && ltAgreement.lockedQty === 1 && ltAgreement.status === 'active');
 

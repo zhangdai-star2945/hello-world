@@ -25,6 +25,60 @@ export const PLAN_LIMITS = {
   BUDGET_MAX_CENTS: 99999900,
 };
 
+/** 消费者保障口径（2026-12-24）：待确认采购单有效期（自生成时刻起，可配置） */
+export const PENDING_TTL_DAYS = 7;
+export const PENDING_TTL_MS = PENDING_TTL_DAYS * DAY_MS;
+
+/** 聚火购消费者保障文案（计划页 / 编辑页共用，纯数据） */
+export const CONSUMER_PROTECTION_GUARANTEES = [
+  '计划保价：自动下单与待确认成交价不高于当期目录/规格价，市场更低价照常享受。',
+  '预算硬保护：单次金额超过单次预算上限时本次跳过；超过自动下单上限时降级为待确认，不会超支下单。',
+  '随时暂停 / 取消：任务可随时暂停、启用或删除；已生成订单未发货可申请售后退款。',
+  '条件型计划：自定义价格 / 库存等条件不满足时会跳过本次，不会补单；「无条件自动补货」不设筛选。',
+  '待确认有效期：待确认采购单 ' + PENDING_TTL_DAYS + ' 天内未确认将自动过期失效，不再下单。',
+];
+
+/* ------------------------------------------------------------------ *
+ * 显式保价字段（V2-R6）：计划对象 / API 读取与保存输出明确带 priceGuarantee，
+ * 不再只靠决定时隐式计算。actual 下单价仍为 min(市场价, 当期目录/规格价)。
+ * ------------------------------------------------------------------ */
+export const PRICE_GUARANTEE_POLICY = 'catalog-cap-v1';
+export const PRICE_GUARANTEE_LABEL = '自动定期购成交价不高于当期目录价';
+export const PRICE_GUARANTEE_APPLIES_TO = ['auto', 'confirm'];
+export const PRICE_GUARANTEE_SOURCE = 'consumer-protection';
+export const PRICE_GUARANTEE_NOTE = '计划保价（演示口径）：成交单价取 min(市场价, 当期目录/规格价)，市场低价日照常取低（不抬价）；不高于目录价；目录价不可得时回退市场价。auto 与 confirm 均适用。';
+
+/**
+ * 构造计划对象上的显式保价字段（纯函数，不修改入参）。
+ * @param {object} plan 计划（读取 action；aut o/confirm 视为生效）
+ * @param {number|null|undefined} catalogPriceCents 当期目录/规格价（分）；不可得传 null
+ */
+export function buildPriceGuarantee(plan, catalogPriceCents) {
+  const action = plan && plan.action;
+  const active = action === PLAN_ACTION.auto || action === PLAN_ACTION.confirm;
+  const raw = catalogPriceCents === null || catalogPriceCents === undefined ? NaN : Number(catalogPriceCents);
+  const maxUnitPriceCents = Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null;
+  return {
+    policy: PRICE_GUARANTEE_POLICY,
+    label: PRICE_GUARANTEE_LABEL,
+    maxUnitPriceCents,
+    appliesTo: PRICE_GUARANTEE_APPLIES_TO.slice(),
+    active,
+    pricingRule: 'min(market, catalog)',
+    source: PRICE_GUARANTEE_SOURCE,
+    note: PRICE_GUARANTEE_NOTE,
+  };
+}
+
+/** 页面徽标/说明用短文案：「保价：≤目录价 ¥69.00」；目录价不可得时提示回退市场价 */
+export function priceGuaranteeText(guarantee) {
+  if (!guarantee || typeof guarantee !== 'object') return '保价：≤目录价';
+  const raw = guarantee.maxUnitPriceCents;
+  const max = raw === null || raw === undefined ? NaN : Number(raw);
+  if (!Number.isFinite(max) || max < 0) return '保价：≤目录价（目录价不可得时按市场价）';
+  return '保价：≤目录价 ' + yuan(max);
+}
+
 export const PLAN_STATUS = { active: 'active', paused: 'paused', done: 'done' };
 export const PLAN_STATUS_LABEL = { active: '进行中', paused: '已暂停', done: '已完成' };
 
@@ -158,6 +212,7 @@ export function createEmptyPlan(userId, overrides = {}) {
     lastUnitPriceCents: null,
     lastPurchasedAt: null,
     pausedReason: '',
+    priceGuarantee: buildPriceGuarantee({ action: PLAN_ACTION.confirm }, null),
   };
   return {
     ...plan,
@@ -166,6 +221,59 @@ export function createEmptyPlan(userId, overrides = {}) {
     conditions: { ...plan.conditions, ...(overrides.conditions || {}) },
     guards: { ...plan.guards, ...(overrides.guards || {}) },
   };
+}
+
+/** ISO 星期（1 = 周一 … 7 = 周日）；非有限时间回退到今天 */
+function weekdayOf(ts) {
+  const value = Number.isFinite(Number(ts)) ? Number(ts) : Date.now();
+  const day = new Date(value).getDay();
+  return day === 0 ? 7 : day;
+}
+
+/**
+ * 「无忧自动定期购」预设（推荐）：无条件 + 自动下单 + 每周 + 保留预算/自动上限保护。
+ * 纯函数：把已有草稿/计划转换为预设，不修改入参。
+ * - 清除所有价格/库存/评分等筛选条件（conditions.mode='none', items=[]）；
+ * - action='auto'，周期每周；已有合法的单次预算/自动上限原样保留，缺失/为 0 时补默认保护值。
+ */
+export function applyUnconditionalAutoPreset(plan = {}, options = {}) {
+  const source = plan && typeof plan === 'object' ? plan : {};
+  const schedule = source.schedule && typeof source.schedule === 'object' ? source.schedule : {};
+  const wanted = Number(options.weekday);
+  const weekday = Number.isInteger(wanted) && wanted >= 1 && wanted <= 7
+    ? wanted
+    : (Number.isInteger(Number(schedule.weekday)) && Number(schedule.weekday) >= 1 && Number(schedule.weekday) <= 7
+      ? Number(schedule.weekday)
+      : weekdayOf(options.now));
+  const hour = Number.isInteger(Number(schedule.hour)) && Number(schedule.hour) >= 0 && Number(schedule.hour) <= 23 ? Number(schedule.hour) : 9;
+  const leadDays = Number.isInteger(Number(schedule.leadDays)) && Number(schedule.leadDays) >= 0 && Number(schedule.leadDays) <= PLAN_LIMITS.LEAD_DAYS_MAX ? Number(schedule.leadDays) : 0;
+  const guards = source.guards && typeof source.guards === 'object' ? source.guards : {};
+  const budget = Number(guards.budgetCents);
+  const autoMax = Number(guards.autoMaxCents);
+  const guarded = Number.isFinite(budget) && budget > 0 && Number.isFinite(autoMax) && autoMax > 0 && autoMax <= budget;
+  return {
+    ...source,
+    schedule: {
+      kind: 'weekly',
+      weekday,
+      monthDay: Number.isInteger(Number(schedule.monthDay)) && Number(schedule.monthDay) >= 1 && Number(schedule.monthDay) <= 28 ? Number(schedule.monthDay) : 1,
+      everyDays: 7,
+      offsetDays: 0,
+      hour,
+      leadDays,
+    },
+    conditions: { mode: 'none', items: [] },
+    action: PLAN_ACTION.auto,
+    guards: guarded
+      ? { budgetCents: Math.min(PLAN_LIMITS.BUDGET_MAX_CENTS, Math.round(budget)), autoMaxCents: Math.min(PLAN_LIMITS.BUDGET_MAX_CENTS, Math.round(autoMax)) }
+      : { budgetCents: 50000, autoMaxCents: 20000 },
+  };
+}
+
+/** 新建一份「无忧自动定期购」草稿（无条件、每周、自动下单、带预算/自动上限保护） */
+export function createUnconditionalAutoPlan(userId, overrides = {}, options = {}) {
+  const base = createEmptyPlan(userId, overrides);
+  return normalizePlan(applyUnconditionalAutoPreset(base, options));
 }
 
 /* ------------------------------------------------------------------ *
@@ -253,7 +361,10 @@ export function validatePlan(plan) {
 /** 归一化：裁剪文本、夹取数值、规整条件项（不改 id / userId / 统计字段） */
 export function normalizePlan(plan) {
   const schedule = plan.schedule || {};
-  const items = ((plan.conditions && plan.conditions.items) || []).slice(0, PLAN_LIMITS.MAX_CONDITIONS).map((condition, index) => {
+  const rawMode = plan.conditions && plan.conditions.mode;
+  // mode='none' = 用户明确选择「无条件（不筛选）」：保留该标记并清空任何残留条件项
+  const unconditional = rawMode === 'none';
+  const items = unconditional ? [] : ((plan.conditions && plan.conditions.items) || []).slice(0, PLAN_LIMITS.MAX_CONDITIONS).map((condition, index) => {
     const kind = CONDITION_KINDS[condition.kind] ? condition.kind : 'price';
     const ops = CONDITION_OPS[kind];
     const op = ops.some((option) => option.value === condition.op) ? condition.op : ops[0].value;
@@ -265,6 +376,8 @@ export function normalizePlan(plan) {
     };
     return normalized;
   });
+  const normalizedAction = PLAN_ACTION[plan.action] ? plan.action : PLAN_ACTION.confirm;
+  const existingCap = plan.priceGuarantee && typeof plan.priceGuarantee === 'object' ? plan.priceGuarantee.maxUnitPriceCents : null;
   return {
     ...plan,
     name: trimText(plan.name, PLAN_LIMITS.NAME_MAX),
@@ -280,12 +393,14 @@ export function normalizePlan(plan) {
       hour: clampInt(schedule.hour, 0, 23, 9),
       leadDays: clampInt(schedule.leadDays, 0, PLAN_LIMITS.LEAD_DAYS_MAX, 0),
     },
-    conditions: { mode: plan.conditions && plan.conditions.mode === CONDITION_MODE.any ? CONDITION_MODE.any : CONDITION_MODE.all, items },
-    action: PLAN_ACTION[plan.action] ? plan.action : PLAN_ACTION.confirm,
+    conditions: { mode: unconditional ? 'none' : (rawMode === CONDITION_MODE.any ? CONDITION_MODE.any : CONDITION_MODE.all), items },
+    action: normalizedAction,
     guards: {
       budgetCents: clampInt(plan.guards && plan.guards.budgetCents, 0, PLAN_LIMITS.BUDGET_MAX_CENTS, 50000),
       autoMaxCents: clampInt(plan.guards && plan.guards.autoMaxCents, 0, PLAN_LIMITS.BUDGET_MAX_CENTS, 20000),
     },
+    // 显式保价字段：结构以本模块为准（保留已有上限值，savePlan/planView 会用当期目录价刷新）
+    priceGuarantee: buildPriceGuarantee({ action: normalizedAction }, existingCap),
   };
 }
 
@@ -438,6 +553,9 @@ export default {
   PLAN_ACTION,
   SCHEDULE_KINDS,
   CONDITION_KINDS,
+  PRICE_GUARANTEE_POLICY,
+  buildPriceGuarantee,
+  priceGuaranteeText,
   createEmptyPlan,
   createCondition,
   validatePlan,

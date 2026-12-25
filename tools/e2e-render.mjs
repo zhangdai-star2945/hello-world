@@ -549,14 +549,22 @@ const CART_DELETE_ASSERT = `(async () => {
   const save = q('[data-action="save"]');
   const mode = q('[data-action="cond-mode"]');
   const action = q('[data-action="action"]');
+  const presetBtn = q('[data-action="preset-unconditional-auto"]');
+  const protection = q('[data-role="editor-protection"]');
+  const autoChip = q('[data-action="action"][data-value="auto"]');
   const page = q('.plan-edit-page') || document.body;
   const text = (page.innerText || '').replace(/\\s+/g, ' ').trim();
-  // 带 ?productId= 预填的场景必须真的把商品卡与一条默认条件渲染出来，否则只是空壳
+  // 带 ?productId= 预填的场景：消费者保障新口径 = 默认「无忧自动定期购」预设（无条件 0 条条件 + 动作 auto + 预算保护），
+  // 不再默认低价门槛；同时必须渲染出消费者保障卡与一键预设入口。
   const prefilled = /productId=/.test(location.hash);
-  const condRowsOnSeeded = prefilled ? kinds.length >= 1 : true;
+  const condRowsOnSeeded = prefilled ? kinds.length === 0 : true;
+  const defaultPresetOk = prefilled ? (!!autoChip && autoChip.getAttribute('aria-pressed') === 'true' && kinds.length === 0) : true;
   return JSON.stringify({
-    ok: !!addBtn && !!save && !!mode && !!action && !!q('[data-role="condition-list"]') && condRowsOnSeeded,
+    ok: !!addBtn && !!save && !!mode && !!action && !!q('[data-role="condition-list"]') && condRowsOnSeeded && defaultPresetOk && !!presetBtn && !!protection,
     condRows: kinds.length,
+    autoActive: !!autoChip && autoChip.getAttribute('aria-pressed') === 'true',
+    presetBtn: !!presetBtn,
+    protection: !!protection,
     actions: Array.from(document.querySelectorAll('.plan-edit-page [data-action]')).map((n) => n.getAttribute('data-action')).filter((v, i, a) => a.indexOf(v) === i),
     textHead: text.slice(0, 160),
   });

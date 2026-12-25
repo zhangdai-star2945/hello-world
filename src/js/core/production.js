@@ -92,6 +92,16 @@ export function taskIdOf(now, sequence = 1) {
   return 'PT' + stampOf(now) + seq(sequence);
 }
 
+/**
+ * 订单任务复合键（修复 B1：跨账号同日订单号碰撞串单）。
+ * 订单号只在「单账号内」按天唯一，两个账号同一天都下首单会得到相同 orderId；
+ * 因此一切「按订单分桶 / 去重 / 溯源定位」都必须用 userId + '|' + orderId，不能只用 orderId。
+ * task.orderId 仍保留原始订单号给 UI 展示，userId 单独保留以示归属。
+ */
+export function orderTaskKey(userId, orderId) {
+  return String(userId === null || userId === undefined ? '' : userId) + '|' + String(orderId === null || orderId === undefined ? '' : orderId);
+}
+
 /** 生产批次 id：PB + yyyyMMdd(UTC+8) + 4 位日序 */
 export function batchIdOf(now, sequence = 1) {
   return 'PB' + stampOf(now) + seq(sequence);
@@ -174,6 +184,8 @@ export function createLine(source, overrides = {}) {
 export function createTaskFromLines(orderId, lines, overrides = {}) {
   const items = (lines || []).map((line) => ({
     lineId: line.lineId,
+    // 修复 B1/退款过滤：保留来源订单行 id，退款时才能按行精确定位
+    sourceLineId: String(line.sourceLineId || ''),
     productId: line.productId,
     specId: line.specId,
     title: line.title,
@@ -183,11 +195,14 @@ export function createTaskFromLines(orderId, lines, overrides = {}) {
   }));
   const first = (lines && lines[0]) || {};
   const orderAt = Math.min(...(lines || []).map((line) => Number(line.orderAt) || Infinity));
+  const userId = String((overrides && overrides.userId) || first.userId || '');
+  const rawOrderId = String(orderId || '');
   return {
     taskId: '',
-    orderId: String(orderId || ''),
+    orderId: rawOrderId,
+    orderKey: orderTaskKey(userId, rawOrderId),
     orderAt: Number.isFinite(orderAt) ? orderAt : Number(first.orderAt) || 0,
-    userId: String(first.userId || ''),
+    userId,
     source: first.source === 'plan' ? 'plan' : 'manual',
     planName: String(first.planName || ''),
     items,
@@ -214,21 +229,23 @@ export function linesToOrderTasks(lines) {
   const source = (Array.isArray(lines) ? lines : []).filter(
     (line) => line && line.status === LINE_STATUS.streamed && line.orderId,
   );
+  // 修复 B1：分桶键 = userId + '|' + orderId。不同账号的同号订单绝不合并为同一任务。
   const buckets = new Map();
   for (const line of source) {
-    if (!buckets.has(line.orderId)) buckets.set(line.orderId, []);
-    buckets.get(line.orderId).push(line);
+    const key = orderTaskKey(line.userId, line.orderId);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(line);
   }
   const tasks = [];
   const consumedLineIds = [];
-  for (const [orderId, group] of buckets) {
+  for (const group of buckets.values()) {
     // 同一订单内按 lineId 稳定排序，保证结果可复现
     group.sort((a, b) => String(a.lineId).localeCompare(String(b.lineId)));
-    tasks.push(createTaskFromLines(orderId, group));
+    tasks.push(createTaskFromLines(group[0].orderId, group, { userId: String(group[0].userId || '') }));
     for (const line of group) consumedLineIds.push(line.lineId);
   }
-  // 按订单时间升序（先生成的先处理），时间相同用 orderId 兜底，保证确定性
-  tasks.sort((a, b) => (a.orderAt - b.orderAt) || String(a.orderId).localeCompare(String(b.orderId)));
+  // 按订单时间升序（先生成的先处理），时间相同用复合键兜底，保证确定性
+  tasks.sort((a, b) => (a.orderAt - b.orderAt) || String(a.orderKey).localeCompare(String(b.orderKey)));
   return { tasks, consumedLineIds };
 }
 
@@ -261,7 +278,11 @@ export function orderTasksToBatches(tasks) {
       bucket.qty += Number(item.qty) || 0;
       bucket.sources.push({
         orderId: task.orderId,
+        // 复合键：跨账号同号订单在批次来源里也能一眼区分归属
+        orderKey: orderTaskKey(task.userId, task.orderId),
         taskId: task.taskId,
+        lineId: item.lineId || '',
+        sourceLineId: String(item.sourceLineId || ''),
         qty: Number(item.qty) || 0,
         userId: task.userId,
         // 修复 D：来源订单带上「下单人」，供生产端区分跨账号同日同号的订单
@@ -276,7 +297,7 @@ export function orderTasksToBatches(tasks) {
   for (const bucket of buckets.values()) {
     if (bucket.qty <= 0) continue;
     // 来源按 dueAt 升序（越急的越靠前），便于生产经理排产
-    bucket.sources.sort((a, b) => (a.dueAt - b.dueAt) || String(a.orderId).localeCompare(String(b.orderId)));
+    bucket.sources.sort((a, b) => (a.dueAt - b.dueAt) || String(a.orderId).localeCompare(String(b.orderId)) || String(a.orderKey).localeCompare(String(b.orderKey)));
     batches.push({
       batchId: '',
       productId: bucket.productId,
@@ -519,6 +540,7 @@ export default {
   userLabel,
   createLine,
   createTaskFromLines,
+  orderTaskKey,
   linesToOrderTasks,
   orderTasksToBatches,
   canTransitionBatch,

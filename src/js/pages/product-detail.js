@@ -159,6 +159,8 @@ export function render(params = {}) {
           h('span', { class: 'price price--current price--lg', 'data-role': 'price-current' }, MESSAGES.common.loading),
           h('span', { class: 'price price--origin', 'data-role': 'price-origin' }, ''),
           h('span', { class: 'tag tag--discount', 'data-role': 'price-discount', hidden: true }, ''),
+          // 含税声明（企业发布商品）：仅展示商家声明，不改变价格/不重算税费；旧商品缺字段默认隐藏，企业商品未标注时显示「含税未标注」
+          h('span', { class: 'tag price-tax-tag', 'data-role': 'price-tax', hidden: true }, ''),
         ),
         // 生产成本：仅在当前在售批次（或商品级兜底）有值时展示；无值什么都不显示
         h('p', { class: 'product-detail__cost', 'data-role': 'product-cost', hidden: true }, ''),
@@ -784,6 +786,24 @@ export function mount(el, params = {}, ctx = {}) {
     if (subtitle) subtitle.textContent = product.subtitle || '';
     const tags = qs('[data-role="product-tags"]', el);
     if (tags) tags.textContent = (product.tags || []).join(' · ');
+    const taxTag = qs('[data-role="price-tax"]', el);
+    if (taxTag) {
+      if (typeof product.taxIncluded === 'boolean') {
+        taxTag.hidden = false;
+        taxTag.textContent = product.taxIncluded ? '含税' : '不含税';
+        taxTag.className = 'tag price-tax-tag ' + (product.taxIncluded ? 'tag--success' : 'tag--muted') + ' tax-tag--' + (product.taxIncluded ? 'included' : 'excluded');
+        taxTag.dataset.tax = product.taxIncluded ? 'included' : 'excluded';
+      } else if (product.origin === 'demand' || product.sellerType === 'enterprise') {
+        taxTag.hidden = false;
+        taxTag.textContent = '含税未标注';
+        taxTag.className = 'tag price-tax-tag tag--warning tax-tag--unmarked';
+        taxTag.dataset.tax = 'unmarked';
+      } else {
+        taxTag.hidden = true;
+        taxTag.textContent = '';
+        delete taxTag.dataset.tax;
+      }
+    }
 
     // 面包屑：首页 › 一级分类 › 二级分类 › 商品标题（末项不可点）
     if (crumbEl) {

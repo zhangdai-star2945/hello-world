@@ -14,7 +14,9 @@ import { h } from '../core/dom.js';
 import { formatCents } from '../core/money.js';
 import { formatCertDate } from '../core/domain.js';
 import institutionPicker from './institution-picker.js';
+import listingImageUpload from './listing-image-upload.js';
 import { DEMAND_LIMITS, DEMAND_PRODUCT_STATUS } from '../core/demand-bounty.js';
+import { taxIncludedLabel } from '../core/listing-media.js';
 
 const DATE_OF = (ms) => {
   const value = Number(ms);
@@ -49,17 +51,23 @@ function formFields({ product, categories, mode }) {
       h('span', { class: 'field__label' }, '商品分类'),
       select),
     h('div', { class: 'demand-form__row' },
-      h('label', { class: 'field' },
+      h('div', { class: 'field' },
         h('span', { class: 'field__label' }, '售价（元 / 单位）'),
-        h('input', {
-          class: 'input',
-          type: 'number',
-          min: '0.01',
-          step: '0.01',
-          'data-field': 'p-price',
-          value: product ? String((Number(product.priceCents) || 0) / 100) : '',
-          placeholder: '例如 36.80',
-        })),
+        h('div', { class: 'price-tax-row' },
+          h('input', {
+            class: 'input',
+            type: 'number',
+            min: '0.01',
+            step: '0.01',
+            'data-field': 'p-price',
+            value: product ? String((Number(product.priceCents) || 0) / 100) : '',
+            placeholder: '例如 36.80',
+          }),
+          // 含税选择框紧邻售价：仅企业声明与展示，不改变价格数值、不重算税费；新建默认不含税（不勾选）
+          h('label', { class: 'tax-toggle tax-toggle--inline', 'data-role': 'tax-toggle' },
+            h('input', { type: 'checkbox', 'data-field': 'p-tax', 'data-role': 'tax-included-checkbox', checked: product && product.taxIncluded === true ? true : null }),
+            h('span', null, '含税'))),
+        h('span', { class: 'tax-inline-hint' }, '含税仅为商家声明与展示，不改变售价、不重算税费；新建默认不含税（旧商品未标注）。')),
       h('label', { class: 'field' },
         h('span', { class: 'field__label' }, '执行标准号'),
         h('input', {
@@ -70,6 +78,9 @@ function formFields({ product, categories, mode }) {
           value: product ? product.standardCode || '' : '',
           placeholder: '例如 GB/T 1354',
         }))),
+    h('div', { class: 'field listing-media-field' },
+      h('span', { class: 'field__label' }, '商品图片（选填，最多 6 张；仅本机保存，不上传云端）'),
+      listingImageUpload.render({ name: 'product' })),
     h('label', { class: 'field' },
       h('span', { class: 'field__label' }, '批次货号'),
       h('input', {
@@ -221,7 +232,16 @@ export function render(input = {}) {
       h('h3', { class: 'section__title' }, '需求商品 · ' + product.title),
       h('span', { class: 'tag tag--' + (product.status === DEMAND_PRODUCT_STATUS.listed ? 'success' : product.status === DEMAND_PRODUCT_STATUS.rejected ? 'danger' : 'warning'), 'data-role': 'product-status' },
         product.statusLabel || product.status)),
-    h('p', { class: 'demand-card__nums' }, formatCents(product.priceCents) + ' / 件 · 可售库存 ' + product.stock),
+    h('p', { class: 'demand-card__nums' }, formatCents(product.priceCents) + ' / 件 · 可售库存 ' + product.stock,
+      ' ',
+      h('span', {
+        class: 'tax-tag tax-tag--' + (product.taxIncluded === true ? 'included' : product.taxIncluded === false ? 'excluded' : 'unmarked'),
+        'data-role': 'product-tax-tag',
+      }, taxIncludedLabel(product.taxIncluded))),
+    (Array.isArray(product.images) && product.images.length)
+      ? h('div', { class: 'pl-card-media', 'data-role': 'product-images' },
+          ...product.images.map((src, index) => h('img', { class: 'pl-card-thumb', src, alt: product.title + ' 商品图片 ' + (index + 1), loading: 'lazy' })))
+      : null,
     h('p', { class: 'demand-card__meta' },
       '批次货号 ' + ((product.lot && product.lot.lotNo) || '—')
       + ' · 生产日期 ' + formatCertDate(product.lot && product.lot.producedAt)

@@ -28,7 +28,8 @@ import {
 } from '../core/demand-bounty.js';
 import { currentUser, effectiveSubjectOf, gateView, nowTs, readDemands, viewOf, writeDemands } from './bounty-store.js';
 import { claimDetail, proposalView, quotaOf, requesterClaims, acceptedView } from './bounty-views.js';
-import { checkEnterpriseEligibility, evaluateProposalMeta, recordDeal, recordProposalMeta } from './governance-api.js';
+import { checkEnterpriseEligibility, evaluateProposalMeta, findPendingAbnormalReview, recordDeal, recordProposalMeta, recordStarterCreditUse } from './governance-api.js';
+import { pushNotification } from './notifications-api.js';
 import { CERT_OPTIONS, normalizeEnterpriseDemand, labelOf } from '../utils/enterprise-demand.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
@@ -182,6 +183,7 @@ export async function claimBounty(id, payload = {}) {
     };
     const next = { ...target, status, updatedAt: now, claims: claimsOf(target).concat([claim]), timeline: (target.timeline || []).concat([{ at: now, by: user.id, action: 'claimed', note: '供货企业认领：' + claim.supplierName }]) };
     const copy = list.slice(); copy[index] = next; writeDemands(copy);
+    if (eligible.starterCreditApplied === true) recordStarterCreditUse(user.id, { type: 'claim', refId: claim.id, demandId: target.id, claimId: claim.id, at: now });
     return ok({ demand: { ...viewOf(next, now), claimCount: claimsOf(next).length }, claim: claimDetail(claim) });
   }
 
@@ -225,6 +227,7 @@ export async function claimBounty(id, payload = {}) {
   };
   const copy = list.slice(); copy[index] = next; writeDemands(copy);
   recordProposalMeta(target.id, proposal.id, { merchantId: user.id, priceCents: proposal.priceCents, costCents: gov.costCents, marginBp: gov.marginBp, costUndisclosed: gov.costUndisclosed, flags: gov.flags, referencePriceCents: gov.reference ? gov.reference.priceCents : null, atMs: now });
+  if (eligible.starterCreditApplied === true) recordStarterCreditUse(user.id, { type: 'claim', refId: claim.id, demandId: target.id, claimId: claim.id, proposalId: proposal.id, at: now });
   return ok({ demand: { ...viewOf(next, now), claimCount: claimsOf(next).length }, claim: claimDetail(claim), proposal: proposalView(proposal), quota: quotaOf(claim), proposalLimit: DEMAND_LIMITS.maxProposals, proposalLeft: Math.max(0, DEMAND_LIMITS.maxProposals - claim.proposalsUsed), mode: 'enterprise-claim' });
 }
 
@@ -251,6 +254,12 @@ export async function submitProposal(demandId, payload = {}) {
 
   const isEnterprise = Boolean(target.enterpriseDemand);
   const qty = payload.qty === undefined || payload.qty === null || payload.qty === '' ? target.targetQty : payload.qty;
+  // §1.7：提案数量不得超过需求数量（防 1 件→1000 件/¥5M 越额提案；历史提案在 accept 时同样重验）
+  const qtyNum = Number(qty);
+  const demandQty = Math.trunc(Number(target.targetQty));
+  if (!Number.isFinite(qtyNum) || !Number.isInteger(qtyNum) || qtyNum <= 0 || qtyNum > demandQty) {
+    return fail('DEMAND_PROPOSAL_QTY_EXCEEDED', '提案数量需为不超过需求数量（' + demandQty + ' ' + (target.targetUnit || '件') + '）的正整数；当前 ' + String(qty) + ' 超出/非法；大幅增购请由采购方修改需求或重新发布', { field: 'qty', qty: qtyNum, targetQty: demandQty });
+  }
   let enterpriseResp = null;
   if (isEnterprise) {
     const checked = validateEnterpriseResponse(target, user, { ...payload, qty }, now);
@@ -319,6 +328,7 @@ export async function submitProposal(demandId, payload = {}) {
     merchantId: user.id, priceCents: proposal.priceCents, costCents: gov.costCents, marginBp: gov.marginBp,
     costUndisclosed: gov.costUndisclosed, flags: gov.flags, referencePriceCents: gov.reference ? gov.reference.priceCents : null, atMs: now,
   });
+  if (eligible.starterCreditApplied === true) recordStarterCreditUse(user.id, { type: 'proposal', refId: proposal.id, demandId: target.id, claimId: claim.id, proposalId: proposal.id, at: now });
   return ok({
     demand: viewOf(next, now),
     claim: claimDetail(claim),
@@ -354,6 +364,30 @@ export async function acceptProposal(demandId, proposalId) {
   }
   if (proposal.status !== PROPOSAL_STATUS.pending) {
     return fail('DEMAND_NO_PENDING', '这个方案已被处理过了');
+  }
+  // §1.7：提案数量不得超过需求数量（含历史/并发数据）；价格需为正整数分
+  const demandQty = Math.trunc(Number(target.targetQty));
+  const proposalQty = Math.trunc(Number(proposal.qty));
+  const proposalPrice = Math.trunc(Number(proposal.priceCents));
+  if (!Number.isInteger(proposalQty) || proposalQty <= 0 || proposalQty > demandQty) {
+    return fail('DEMAND_PROPOSAL_QTY_EXCEEDED', '方案数量非法或超过需求数量（需求 ' + demandQty + '，方案 ' + String(proposal.qty) + '），不能接受；请拒绝该方案并要求供方按需求数量重新报价', { field: 'qty', qty: proposalQty, targetQty: demandQty });
+  }
+  if (!Number.isFinite(proposalPrice) || proposalPrice <= 0) return fail('DEMAND_PROPOSAL_INVALID', '方案价格非法，不能接受', { field: 'priceCents' });
+  // §1.7：异常低价复核 pending 时阻断接受，直到平台 resolveReview 结案
+  const pendingReview = findPendingAbnormalReview(target.id, proposal.id);
+  if (pendingReview) {
+    return fail('GOV_REVIEW_PENDING', '该方案触发异常低价复核（复核编号 ' + pendingReview.id + '，待平台复核）；复核结案前不能接受，请等待平台通过/驳回后再处理', { reviewId: pendingReview.id, demandId: target.id, proposalId: proposal.id });
+  }
+  // §1.7：接受前按 max(目标额, 实际成交额) 重验供方保证金/启航信用/信用承保额度；不满足拒绝接受
+  const supplierId = String(claim.supplierId || proposal.by || '');
+  const targetAmountCents = Math.max(0, (Math.trunc(Number(target.targetPriceCents)) || 0) * Math.max(0, demandQty));
+  const dealAmountCents = proposalPrice * proposalQty;
+  const exposureAmountCents = Math.max(targetAmountCents, dealAmountCents);
+  const eligible = checkEnterpriseEligibility({ merchantId: supplierId, demandId: target.id, demand: target, amountCents: exposureAmountCents, atMs: now });
+  if (!eligible.ok) {
+    return fail(eligible.code || 'GOV_ACCEPT_ELIGIBLE', '接受失败：按目标额与实际成交额孰高（¥' + (exposureAmountCents / 100).toFixed(2) + '）重验供方资质未通过——' + eligible.message, {
+      field: 'eligibility', reason: eligible.code || '', exposureAmountCents, targetAmountCents, dealAmountCents, requiredDepositCents: eligible.requiredDepositCents === undefined ? null : eligible.requiredDepositCents, creditGuaranteeActive: eligible.creditGuaranteeActive === true,
+    });
   }
 
   // 状态机：协商中 → 已达成（兼容旧数据里 status 仍停在 claimed 的情况，先补 negotiating 再进 agreed）
@@ -392,8 +426,11 @@ export async function acceptProposal(demandId, proposalId) {
   const copy = list.slice();
   copy[index] = next;
   writeDemands(copy);
-  // 治理层（sidecar）：成交落账（服务费台账/价格历史/长期协议/用户与企业统计/复核）；不改旧返回结构
-  recordDeal({ demand: next, demandId: target.id, proposal, proposalId: proposal.id, claim, merchantId: claim.supplierId || proposal.by, buyerId: user.id, atMs: now });
+  // R5：接受仅记 provisional 成交（不进参考价/最终GMV/服务费计提/成交量）；listed交付→买方验收/自动验收/争议裁定后才 finalizeDeal 转正
+  recordDeal({ demand: next, demandId: target.id, proposal, proposalId: proposal.id, claim, merchantId: supplierId, buyerId: user.id, atMs: now, provisional: true });
+  try {
+    pushNotification(supplierId, { type: 'demand-accepted', title: '方案已接受，请生成商品并上传证明', body: '需求「' + target.title + '」已接受你的方案（成交进入 provisional 待履约）；请生成商品并上传合规证明，平台审核上架后进入交付/验收期（演示）。', orderId: target.id }, { now });
+  } catch (error) { /* 通知为旁路，不阻断接受 */ }
   return ok({
     demand: viewOf(next, now),
     accepted: acceptedView(next),

@@ -45,6 +45,8 @@ async function itAsync(title, fn) {
 
 import {
   DAY_MS,
+  PENDING_TTL_DAYS,
+  PENDING_TTL_MS,
   PLAN_LIMITS,
   PLAN_STATUS,
   PLAN_ACTION,
@@ -61,7 +63,7 @@ import {
   scheduleText,
 } from '../src/js/core/plan.js';
 import { hashCode, rand01, marketSnapshot, priceSeries, createClock, clockNow, clockDayOf } from '../src/js/core/market.js';
-import { evaluateCondition, evaluateConditions, decide, planCycle, duePlans } from '../src/js/core/plan-engine.js';
+import { evaluateCondition, evaluateConditions, decide, planCycle, duePlans, protectedUnitPriceCents, isUnconditionalConditions } from '../src/js/core/plan-engine.js';
 
 const SPEC = 's-2jin';
 const PRODUCT = {
@@ -358,6 +360,19 @@ it('planCycle 补跑：逐周期推进且用该周期当日的市场快照', () 
   assert.deepEqual(seenDays, [0, 7, 14, 21], '每个周期必须使用自己那天的快照');
   assert.ok(cycle.nextRunAt > 22 * DAY_MS, '补跑结束后下一次应落在未来');
   assert.equal(cycle.lastPurchasedAt, cycle.decisions[cycle.decisions.length - 1].nextRunAt);
+
+  // 消费者保障：待确认（confirm）在用户确认前不推进 lastPurchasedAt（不视同已购），但仍推进周期
+  const confirmPlan = { ...plan, action: PLAN_ACTION.confirm, guards: { budgetCents: 0, autoMaxCents: 0 } };
+  const pendingCycle = planCycle(confirmPlan, {
+    nowTs: 8 * DAY_MS,
+    baseTs,
+    product: PRODUCT,
+    marketAt: (day) => marketSnapshot(PRODUCT, { day, specId: SPEC }),
+  });
+  assert.ok(pendingCycle.decisions.length >= 2, '待确认档同样逐周期评估');
+  assert.ok(pendingCycle.decisions.every((item) => item.action === 'confirm'));
+  assert.equal(pendingCycle.lastPurchasedAt, null, '待确认未确认前不得推进 lastPurchasedAt');
+  assert.ok(pendingCycle.nextRunAt > 8 * DAY_MS, 'generate 待确认后仍应推进到下一周期');
 });
 
 it('duePlans 只挑出到点且未暂停的任务', () => {
@@ -502,7 +517,9 @@ await itAsync('【关键证据链】阈值闸门 假 → 真：条件不满足�
   const product = localStore.get('sxg:products', []).find((item) => item.id === 'p-1004');
   assert.ok(product, '演示目录应包含 p-1004');
   const specId = (product.specs && product.specs[0] && product.specs[0].id) || '';
-  const priceAt = (day) => marketSnapshot(product, { day, specId }).priceCents;
+  // 计划保价口径：成交/条件求值单价 = min(市场模拟价, 当期目录/规格价)
+  const catalogPrice = product.priceCents + (((product.specs || []).find((item) => item.id === specId) || {}).priceDeltaCents || 0);
+  const priceAt = (day) => protectedUnitPriceCents(marketSnapshot(product, { day, specId }).priceCents, catalogPrice);
   const threshold = priceAt(0) - 100; // 比第 0 天低 1 元：第 0 天必定不满足
 
   // 先清空本账号的任务与订单，保证证据链干净
@@ -556,7 +573,7 @@ await itAsync('【关键证据链】阈值闸门 假 → 真：条件不满足�
   assert.equal(orders[0].status, 'paid');
   assert.equal(orders[0].source.type, 'plan');
   assert.equal(orders[0].source.planName, '降价再买 · 抽纸');
-  assert.equal(orders[0].totalCents, priceAt(crossingDay), '订单金额必须等于该周期当日的市场价');
+  assert.equal(orders[0].totalCents, priceAt(crossingDay), '订单金额必须等于该周期当日的保价成交价 min(市价, 目录价)');
   const logs = localStore.get('sxg:plan-logs:u-13800138000', []);
   assert.ok(logs.some((log) => log.outcome === 'auto-ordered' && log.orderId === orders[0].id), '必须留下自动下单记录');
 });
@@ -582,6 +599,16 @@ await itAsync('待确认档：生成待确认采购单 → 确认后转订单 �
   const pendingId = check.data.pendings[0].id;
   assert.match(pendingId, /^PD\d{12}$/);
   assert.equal(localStore.get('sxg:orders:u-13800138000', []).length, 0, '待确认不得直接产生订单');
+  // 消费者保障：未确认前不推进 lastPurchasedAt / runCount，不视同已购；待确认单带 7 天有效期
+  const rawAfterPending = localStore.get('sxg:plans:u-13800138000', []).find((item) => item.id === created.data.plan.id);
+  assert.equal(rawAfterPending.lastPurchasedAt, null, '生成待确认单不得推进 lastPurchasedAt（未确认不视同已购）');
+  assert.equal(rawAfterPending.runCount || 0, 0, '待确认不得计入自动购买次数');
+  const storedPending = localStore.get('sxg:plan-pending:u-13800138000', []).find((item) => item.id === pendingId);
+  assert.equal(PENDING_TTL_DAYS, 7);
+  assert.equal(PENDING_TTL_MS, 7 * DAY_MS);
+  assert.ok(storedPending.createdAt > 0, '待确认单必须记录生成时刻 createdAt');
+  assert.equal(storedPending.expiresAt, storedPending.createdAt + PENDING_TTL_MS, '待确认单必须带 7 天过期时刻');
+  assert.equal(storedPending.unitPriceCents, Math.min(marketSnapshot(localStore.get('sxg:products', []).find((item) => item.id === 'p-1001'), { day: 0, specId: 's-2jin' }).priceCents, 9900), '待确认单单价同样受计划保价约束');
 
   const overview = await planApi.getOverview();
   assert.equal(overview.data.stats.pendingCount, 1);
@@ -593,6 +620,10 @@ await itAsync('待确认档：生成待确认采购单 → 确认后转订单 �
   assert.equal(confirmed.data.order.itemsCount, 3);
   assert.equal(localStore.get('sxg:orders:u-13800138000', []).length, 1, '确认后必须生成订单');
   assert.equal((await planApi.getOverview()).data.stats.pendingCount, 0, '确认后该单不再待确认');
+  const rawAfterConfirm = localStore.get('sxg:plans:u-13800138000', []).find((item) => item.id === created.data.plan.id);
+  assert.equal(rawAfterConfirm.lastPurchasedAt, storedPending.at, '确认成功后才推进 lastPurchasedAt');
+  assert.equal(rawAfterConfirm.runCount, 1, '确认成功后才计入购买次数');
+  assert.equal(rawAfterConfirm.autoOrderCount || 0, 0, '确认待确认单不计入自动下单次数（资格口径）');
 
   // 忽略路径：下一个周期应再次生成待确认单
   const advanced = await planApi.advanceClock(30);
@@ -739,20 +770,18 @@ await itAsync('日历不会把计划点回推到任务创建之前（幽灵计�
   );
 });
 
-await itAsync('商品详情页入口：recommendDraft 阈值可被触发（逐个演示商品验证），addFromProduct 直接建任务', async () => {
+await itAsync('商品详情页入口：recommendDraft 默认「无忧自动定期购」（无条件 + 每周 auto + 预算保护），addFromProduct 直接建任务', async () => {
   const products = localStore.get('sxg:products', []);
   for (const product of products) {
     const draft = planApiModule.recommendDraft(product.id);
-    assert.ok(draft && draft.conditions.items.length >= 1, product.id + ' 应产出带条件的草案');
-    const threshold = draft.conditions.items[0].value;
-    let hitDay = -1;
-    for (let day = 1; day <= 90; day += 1) {
-      if (marketSnapshot(product, { day, specId: draft.specId }).priceCents <= threshold) {
-        hitDay = day;
-        break;
-      }
-    }
-    assert.ok(hitDay > 0, product.id + ' 的推荐阈值必须能在 90 天内被市场演化触发（当前阈值 ' + threshold + '）');
+    assert.ok(draft, product.id + ' 应产出草案');
+    // 新口径：不再默认低价门槛——无条件（无筛选）+ 自动下单 + 每周 + 保留预算/自动上限保护
+    assert.equal(draft.conditions.items.length, 0, product.id + ' 默认推荐不得带价格/库存等筛选条件');
+    assert.equal(isUnconditionalConditions(draft.conditions), true, product.id + ' 默认推荐必须是无条件计划');
+    assert.equal(draft.action, PLAN_ACTION.auto, product.id + ' 默认推荐动作为自动下单');
+    assert.equal(draft.schedule.kind, 'weekly', product.id + ' 默认推荐周期为每周');
+    assert.ok(draft.guards.budgetCents > 0 && draft.guards.autoMaxCents > 0 && draft.guards.autoMaxCents <= draft.guards.budgetCents, product.id + ' 必须保留预算/自动上限保护');
+    assert.ok(draft.guards.autoMaxCents >= draft.product.catalogPriceCents, product.id + ' 自动上限至少覆盖 1 件目录价，保证保价范围内的自动下单不被误降级');
   }
 
   localStore.set('sxg:plans:u-13800138000', []);
@@ -760,6 +789,11 @@ await itAsync('商品详情页入口：recommendDraft 阈值可被触发（逐�
   assert.equal(added.ok, true);
   assert.equal(localStore.get('sxg:plans:u-13800138000', []).length, 1);
   assert.equal(added.data.plan.productId, 'p-1004');
+  const storedAdded = localStore.get('sxg:plans:u-13800138000', [])[0];
+  assert.equal(storedAdded.action, PLAN_ACTION.auto, '从商品加入的默认计划必须是自动下单');
+  assert.equal(storedAdded.conditions.mode, 'none', '默认计划条件模式为 none（无条件）');
+  assert.deepEqual(storedAdded.conditions.items, [], '默认计划不得写入低价门槛条件');
+  assert.equal(storedAdded.schedule.kind, 'weekly');
 });
 
 await itAsync('删除任务：任务与其待确认单一起清理', async () => {

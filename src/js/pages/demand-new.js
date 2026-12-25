@@ -72,6 +72,7 @@ export function render(params = {}) {
       { class: 'card', 'data-role': 'personal-form-card' },
       h('div', { class: 'section__head' }, h('h1', { class: 'section__title' }, '发布需求')),
       h('p', { class: 'demand-page__hint' }, '需求会公开在「需求广场」，所有供货企业都能看到并认领。'),
+      h('p', { class: 'demand-page__hint', 'data-role': 'personal-large-gate-hint' }, '个人需求分层：单笔目标额 < ¥10,000 正常发布；≥ ¥10,000 仅向长期自用用户开放（近况需：无条件自动定期购真实自动订单≥1 + 清单复购真实已支付订单≥2，仅计未全额退款），否则将被拒并引导切换企业认证发布 A–F 企业专业采购，或先建立无条件自动定期购+真实清单复购订单。近 30 天个人需求累计目标额（含本条）> ¥30,000 且无长期豁免同样拒绝。个人大额需求豁免通过后会记录 longTermExemption 与依据；小需求保留正常体验。'),
       h('label', { class: 'field' },
         h('span', { class: 'field__label' }, '需求标题'),
         h('input', { class: 'input', type: 'text', 'data-field': 'title', maxlength: String(DEMAND_LIMITS.titleMax), placeholder: '例如 五常大米 稻花香2号 500 斤' })),
@@ -101,7 +102,10 @@ export function render(params = {}) {
         h('span', { class: 'gov-term-check__box' },
           h('input', { type: 'checkbox', 'data-field': 'longTerm' }),
           h('span', { class: 'field__label' }, '长期协议（锁价锁量 30 天）')),
-        h('span', { class: 'demand-page__hint gov-term-check__hint' }, '选填，默认不勾。勾选后成交即生成 30 天锁量锁价协议（演示）：非必需品类服务费按 20bp 计（必需品仍 0 费）；协议与费用仅本地演示记录，不构成真实合同或扣款。')),
+        h('span', { class: 'demand-page__hint gov-term-check__hint' }, '选填，默认不勾。勾选后成交即生成 30 天锁量锁价协议（演示）：非必需品类服务费按 20bp 计（必需品仍 0 费）；长期协议优惠需真实长期承诺：约定期限≥3个月且预计月量>0（或双方确认），不满足按普通费率。协议与费用仅本地演示记录，不构成真实合同或扣款。')),
+      h('div', { class: 'demand-form__row', 'data-role': 'long-term-commitment-fields' },
+        h('label', { class: 'field' }, h('span', { class: 'field__label' }, '长期协议约定期限（月，≥3 才享 20bp）'), h('input', { class: 'input', type: 'number', min: '3', step: '1', 'data-field': 'longTermMonths', placeholder: '例如 3' })),
+        h('label', { class: 'field' }, h('span', { class: 'field__label' }, '预计月量（>0）'), h('input', { class: 'input', type: 'number', min: '1', step: '1', 'data-field': 'monthlyQty', placeholder: '例如 100' }))),
       h('div', { class: 'demand-form__actions' },
         h('button', { type: 'button', class: 'btn btn--lg btn--secondary', 'data-action': 'save-personal-draft' }, '存为个人需求草稿'),
         h('button', { type: 'button', class: 'btn btn--lg btn--primary', 'data-action': 'publish' }, '发布需求'),
@@ -113,7 +117,7 @@ export function render(params = {}) {
       h('div', { class: 'section__head' },
         h('h1', { class: 'section__title' }, '发布企业采购需求'),
         h('span', { class: 'tag tag--info', 'data-role': 'enterprise-mode-badge' }, '企业专业版 · 已认证企业')),
-      h('p', { class: 'demand-page__hint' }, '当前为企业身份：按专业采购文件填写 A–F 分区（1–6 必填、7–10 选填）；校验通过后立即发布到需求广场（企业采购徽标），不设平台审核。企业身份不能直接发布个人需求，如需发个人需求请切回个人身份。批量/复杂文本可使用「AI 计划导入（企业专业版）」自动生成企业需求草稿。'),
+      h('p', { class: 'demand-page__hint' }, '当前为企业身份：按专业采购文件填写 A–F 分区（1–6 必填、7–10 选填）；校验通过后立即发布到需求广场，不设平台审核。企业合规采购：A–F 完整的企业专业需求在列表/详情展示「企业合规采购」标识并在同等条件下优先提示（不改价格排序根本），专业数据回流治理/生产；长期协议 20bp 需约定期限≥3个月且预计月量>0（或双方确认），否则自动按普通费率。企业身份不能直接发布个人需求，如需发个人需求请切回个人身份（切个人后≥¥10,000 同样受个人大额阀限制，不能靠切身份绕开，请用企业专业需求）。'),
       h('div', { 'data-role': 'ent-form-host' }, enterpriseForm.renderEnterpriseFormShell()),
       h('div', { class: 'demand-ai__messages', 'data-role': 'ent-messages', 'aria-live': 'polite' }),
       h('div', { class: 'demand-form__actions' },
@@ -345,6 +349,8 @@ export function mount(el, params, ctx) {
       region: pick('region') ? pick('region').value : '',
       longTerm: Boolean(pick('longTerm') && pick('longTerm').checked),
       termDays: 30,
+      longTermMonths: pick('longTermMonths') && pick('longTermMonths').value !== '' ? Number(pick('longTermMonths').value) : 0,
+      monthlyQty: pick('monthlyQty') && pick('monthlyQty').value !== '' ? Number(pick('monthlyQty').value) : 0,
       demandType: 'personal',
     };
     const result = await bountyApi.publishBounty(payload);
@@ -455,6 +461,9 @@ export function mount(el, params, ctx) {
       categoryId: pick('category') ? pick('category').value : '', targetQty: pick('qty') ? Number(pick('qty').value) : 0,
       targetUnit: pick('unit') ? pick('unit').value : '', targetPriceCents: yuanToCents(pick('price') ? pick('price').value : ''),
       deliveryDeadline: deadlineText ? new Date(deadlineText + 'T23:59:59').getTime() : null, region: pick('region') ? pick('region').value : '', source: 'web-form',
+      longTerm: Boolean(pick('longTerm') && pick('longTerm').checked), termDays: 30,
+      longTermMonths: pick('longTermMonths') && pick('longTermMonths').value !== '' ? Number(pick('longTermMonths').value) : 0,
+      monthlyQty: pick('monthlyQty') && pick('monthlyQty').value !== '' ? Number(pick('monthlyQty').value) : 0,
       ...(editingDraftId ? { id: editingDraftId } : {}),
     };
     const res = demandDraftsApi.saveDemandDraft(payload);
@@ -497,12 +506,29 @@ export function mount(el, params, ctx) {
     }
   };
   const identityOff = identityBanner.mount(el, { compact: true, onChanged: () => applyIdentity() });
+  const personalGateHintNode = qs('[data-role="personal-large-gate-hint"]', el);
+  const updatePersonalGateHint = () => {
+    if (!personalGateHintNode) return;
+    const qty = pick('qty') ? Number(pick('qty').value) : 0;
+    const unitCents = pick('price') ? yuanToCents(pick('price').value) : 0;
+    const amountCents = Math.max(0, (Math.trunc(Number(unitCents)) || 0) * (Math.trunc(qty) || 0));
+    const base = '个人需求分层：单笔目标额 < ¥10,000 正常发布；≥ ¥10,000 仅向长期自用用户开放（近况需：无条件自动定期购真实自动订单≥1 + 清单复购真实已支付订单≥2，仅计未全额退款），否则将被拒并引导切换企业认证发布 A–F 企业专业采购，或先建立无条件自动定期购+真实清单复购订单。近 30 天个人需求累计目标额（含本条）> ¥30,000 且无长期豁免同样拒绝。小需求保留正常体验。';
+    const extra = amountCents >= 1000000
+      ? ' 当前预计目标额 ¥' + (amountCents / 100).toFixed(2) + '（≥¥10,000）：发布时需长期自用豁免；否则请切换企业认证发布企业合规采购需求，或先建立长期定期购/清单复购记录。'
+      : (amountCents > 0 ? ' 当前预计目标额 ¥' + (amountCents / 100).toFixed(2) + '（低于 ¥10,000，正常发布；仍受近30天累计与风控约束）。' : '');
+    personalGateHintNode.textContent = base + extra;
+  };
+  el.addEventListener('input', updatePersonalGateHint);
+  el.addEventListener('change', updatePersonalGateHint);
+  updatePersonalGateHint();
   el.addEventListener('click', onClick);
   return () => {
     disposed = true;
     if (typeof identityOff === 'function') identityOff();
     if (enterpriseEditor) enterpriseEditor.dispose();
     el.removeEventListener('click', onClick);
+    el.removeEventListener('input', updatePersonalGateHint);
+    el.removeEventListener('change', updatePersonalGateHint);
     if (fileInput) fileInput.removeEventListener('change', onFileChange);
   };
 }

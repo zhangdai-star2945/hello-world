@@ -689,7 +689,9 @@
   color: #fff;
   box-shadow: var(--shadow-3);
   font-size: var(--font-size-13);
-  pointer-events: auto;
+  /* F-01 修复（2026-12-24 独立 UX QA）：纯提示 Toast 不拦截指针 —— 容器与本体都穿透，
+     只有内部可点操作按钮（.toast__action）恢复 auto，避免遮挡/吞掉顶栏角色切换等首次点击。 */
+  pointer-events: none;
   animation: sxg-toast-in var(--dur-base) var(--ease-out);
 }
 
@@ -710,11 +712,12 @@
 
 .toast__action {
   flex: 0 0 auto;
-  min-height: 32px;
-  padding: 0 var(--space-2);
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
   color: #fff;
   text-decoration: underline;
   font-size: var(--font-size-13);
+  pointer-events: auto;
 }
 
 @keyframes sxg-toast-in {
@@ -1924,4 +1927,293 @@
   .filter-panel[data-mode='sheet'] {
     transition: none;
   }
+}
+
+/* ------------------------------ 国标二级界面（2026-12-24） ------------------------------
+ * 一级：标准族列表（.std-group）；点击进入二级：具体国标号 chips（.std-option，内部仍是 checkbox，
+ * 保留 data-action="filter-standard" + data-standard 钩子与原有 OR 筛选 / URL 回放口径）。
+ * 已选 chips（.std-selected__chip [data-action="std-remove"]）与「已选 N」始终可见、可跨族保留。
+ */
+
+.std-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.std-filter__selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.std-filter__count {
+  font-size: var(--font-size-12);
+  font-weight: 600;
+  color: var(--color-ink-700);
+  white-space: nowrap;
+}
+
+.std-filter__all {
+  position: relative;
+  /* F-05：筛选相关可点控件真实高度 ≥44px（不依赖伪元素命中区） */
+  min-height: var(--tap-min);
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-ink-200);
+  background: var(--color-surface);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-12);
+  white-space: nowrap;
+}
+
+.std-filter__all::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: var(--tap-min);
+  transform: translateY(-50%);
+}
+
+.std-filter__all.is-active {
+  background: var(--color-brand-600);
+  border-color: var(--color-brand-600);
+  color: #fff;
+  font-weight: 600;
+}
+
+.std-selected__chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: var(--tap-min);
+  padding: 0 10px 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-brand-100);
+  background: var(--color-brand-50);
+  color: var(--color-brand-700);
+  font-size: var(--font-size-12);
+  font-weight: 500;
+  min-width: 0;
+}
+
+.std-selected__chip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: var(--tap-min);
+  transform: translateY(-50%);
+}
+
+.std-selected__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.std-selected__x {
+  flex: 0 0 auto;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.75;
+}
+
+.std-filter__groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.std-filter__groups[hidden],
+.std-filter__family[hidden] {
+  display: none;
+}
+
+.std-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-ink-200);
+  background: var(--color-surface);
+  color: var(--color-ink-900);
+  font-size: var(--font-size-13);
+  text-align: left;
+  min-width: 0;
+}
+
+.std-group:hover {
+  border-color: var(--color-brand-500);
+  background: var(--color-brand-50);
+}
+
+.std-group.has-selected {
+  border-color: var(--color-brand-500);
+  background: var(--color-brand-50);
+}
+
+.std-group__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.std-group__meta {
+  flex: 0 0 auto;
+  font-size: var(--font-size-12);
+  color: var(--color-ink-500);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.std-group.has-selected .std-group__meta {
+  color: var(--color-brand-700);
+  font-weight: 500;
+}
+
+.std-group__chev {
+  flex: 0 0 auto;
+  color: var(--color-ink-300);
+  font-size: var(--font-size-16);
+  line-height: 1;
+}
+
+.std-filter__family {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.std-filter__family-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.std-filter__back {
+  position: relative;
+  min-height: 44px;
+  padding: 0 8px 0 2px;
+  color: var(--color-brand-600);
+  font-size: var(--font-size-12);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.std-filter__family-title {
+  font-size: var(--font-size-13);
+  font-weight: 600;
+  color: var(--color-ink-900);
+}
+
+.std-filter__family-meta {
+  margin-left: auto;
+  font-size: var(--font-size-12);
+  color: var(--color-ink-500);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.std-filter__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.std-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 4px 10px 4px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--color-ink-200);
+  background: var(--color-surface);
+  color: var(--color-ink-700);
+  font-size: var(--font-size-13);
+  line-height: 1.25;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.std-option.is-selected {
+  border-color: var(--color-brand-600);
+  background: var(--color-brand-50);
+  color: var(--color-brand-700);
+  font-weight: 600;
+}
+
+.std-option:focus-within {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 1px;
+}
+
+.std-option:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.std-option__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.std-option__check {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid var(--color-ink-300);
+  background: #fff;
+  color: transparent;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.std-option.is-selected .std-option__check {
+  background: var(--color-brand-600);
+  border-color: var(--color-brand-600);
+  color: #fff;
+}
+
+.std-option__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.std-option__count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-ink-500);
+  font-variant-numeric: tabular-nums;
 }

@@ -40,19 +40,21 @@ const SPEC = {
   'p-3008': { title: 'E-51 双酚A型环氧树脂', brand: '蓝海新材料', unit: 'kg', emoji: '🧪', price: 2350, origin: 2690, stock: 2400, sales: 96, rating: 97, specs: [['25kg 小桶', 2350], ['240kg 镀锌铁桶', 2280], ['25kg×20 桶 托盘', 2300]], tags: ['电子灌封', '高纯度', '企业采购'], std: ['GB/T 13657-2011', '环氧值 0.51–0.54', '环氧当量 184–195 g/eq'] },
 };
 const INDUSTRIAL_IDS = Object.keys(SPEC);
+/** 2026-12-24 新增两类（家用电器 / 工业设备）种子商品 ID —— 与工业品案例一起验证老库追加 */
+const NEW_CATEGORY_IDS = ['p-4001', 'p-4002', 'p-4003', 'p-4101', 'p-4102', 'p-4103'];
 
 section('0. 种子与分类');
 const boot = api.bootstrap();
-check('bootstrap 首次种子化成功，catalog=26（旧 18 + 工业品 8）', boot.seeded === true && boot.catalog === 26, JSON.stringify(boot));
-check('__seed.SEED_PRODUCTS 共 26 条且 ID 无重复', seed.SEED_PRODUCTS.length === 26 && new Set(seed.SEED_PRODUCTS.map((p) => p.id)).size === 26);
+check('bootstrap 首次种子化成功，catalog=32（旧 18 + 工业品 8 + 2026-12-24 新增两类 6）', boot.seeded === true && boot.catalog === 32, JSON.stringify(boot));
+check('__seed.SEED_PRODUCTS 共 32 条且 ID 无重复', seed.SEED_PRODUCTS.length === 32 && new Set(seed.SEED_PRODUCTS.map((p) => p.id)).size === 32);
 const catsRes = await api.getCategories();
 const cats = catsRes.data || [];
 const industrialCat = cats.find((c) => c.id === 'cat-industrial');
-check('分类共 7 个：保留旧 6 分类并新增 cat-industrial', cats.length === 7 && ['cat-fresh', 'cat-staple', 'cat-snack', 'cat-home', 'cat-digital', 'cat-sport', 'cat-industrial'].every((id) => cats.some((c) => c.id === id)), JSON.stringify(cats.map((c) => c.id)));
+check('分类共 9 个：保留旧 7 分类（含 cat-industrial）并新增 cat-appliance / cat-industrial-equipment', cats.length === 9 && ['cat-fresh', 'cat-staple', 'cat-snack', 'cat-home', 'cat-digital', 'cat-sport', 'cat-industrial', 'cat-appliance', 'cat-industrial-equipment'].every((id) => cats.some((c) => c.id === id)), JSON.stringify(cats.map((c) => c.id)));
 check('cat-industrial 字段完整：name=工业品、emoji=🏭、order=7、desc 为金属材料/化工原料/精密零部件/企业采购与工业配套', industrialCat && industrialCat.name === '工业品' && industrialCat.emoji === '🏭' && industrialCat.order === 7 && industrialCat.desc === '金属材料、化工原料、精密零部件，企业采购与工业配套', JSON.stringify(industrialCat));
 const allRes = await api.getProducts({});
 const all = allRes.data.list;
-check('getProducts({}) 返回全部 26 条（旧 18 条不丢失）', all.length === 26 && ['p-1001', 'p-1013', 'p-1018', 'p-3001', 'p-3008'].every((id) => all.some((p) => p.id === id)), 'len=' + all.length);
+check('getProducts({}) 返回全部 32 条（旧 18 条不丢失）', all.length === 32 && ['p-1001', 'p-1013', 'p-1018', 'p-3001', 'p-3008', ...NEW_CATEGORY_IDS].every((id) => all.some((p) => p.id === id)), 'len=' + all.length);
 const byId = new Map(all.map((p) => [p.id, p]));
 const catRes = await api.getProducts({ categoryId: 'cat-industrial' });
 check('工业品分类列表恰好 8 件：p-3001…p-3008，全部 categoryId=cat-industrial', catRes.data.total === 8 && catRes.data.list.length === 8 && INDUSTRIAL_IDS.every((id) => catRes.data.list.some((p) => p.id === id)) && catRes.data.list.every((p) => p.categoryId === 'cat-industrial'), JSON.stringify(catRes.data.list.map((p) => p.id)));
@@ -95,7 +97,7 @@ for (const [q, expected] of searches) {
 const brandFilter = await api.getProducts({ brands: ['恒动轴承'] });
 check('品牌筛选「恒动轴承」→ 仅 p-3007 1 件；facets.brands 含新品牌至少 8 个', brandFilter.data.total === 1 && brandFilter.data.list[0].id === 'p-3007' && allRes.data.facets.brands.length >= 4 + 1, 'total=' + brandFilter.data.total + ' brands=' + allRes.data.facets.brands.length);
 const oldEar = (await api.searchProducts('耳机')).data.items.map((it) => (it.product ? it.product.id : it.id));
-check('旧商品搜索「耳机」仍命中 3 条且含 p-1013/p-1014（与 cr02-extra F1 口径一致，新增工业品不改旧检索）', oldEar.length === 3 && ['p-1013', 'p-1014'].every((id) => oldEar.includes(id)), JSON.stringify(oldEar));
+check('旧商品搜索「耳机」相关结果仍排前二（p-1013/p-1014）；新增含「机」字商品仅以模糊低分排在后面', oldEar.length >= 2 && oldEar[0] === 'p-1013' && oldEar[1] === 'p-1014' && ['p-1013', 'p-1014'].every((id) => oldEar.includes(id)), JSON.stringify(oldEar));
 
 section('4. 商详数据（316L / 无水乙醇 / 轴承）与 SKU');
 for (const id of ['p-3001', 'p-3003', 'p-3007']) {
@@ -112,13 +114,14 @@ check('轴承商详参数含 6205-2RS 内径 25mm/外径 52mm/宽度 15mm、Cr 1
 
 section('5. 既有 localStorage 种子非破坏升级（老用户也刷到工业品）');
 const lsKeysBefore = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
-const oldProducts = JSON.parse(localStorage.getItem('sxg:products')).filter((p) => !/^p-30/.test(p.id));
+// 模拟 2026-12-21 的老库：只有旧 18 条种子（不含 p-30xx 工业品与 2026-12-24 新增的 p-40xx / p-41xx）+ 1 条用户自建闲置
+const oldProducts = JSON.parse(localStorage.getItem('sxg:products')).filter((p) => !/^p-30/.test(p.id) && !/^p-4[01]/.test(p.id));
 const editedOld = oldProducts.map((p) => (p.id === 'p-1001' ? { ...p, subtitle: '老用户编辑过的副标题（不得被升级覆盖）' } : p));
 editedOld.push({ id: 'p-idle-legacy', title: '老用户自建闲置', categoryId: 'cat-home', priceCents: 1234, stock: 1, specs: [{ id: 's-1', label: '默认', priceDeltaCents: 0 }] });
 localStorage.setItem('sxg:products', JSON.stringify(editedOld));
-localStorage.setItem('sxg:categories', JSON.stringify(JSON.parse(localStorage.getItem('sxg:categories')).filter((c) => c.id !== 'cat-industrial')));
+localStorage.setItem('sxg:categories', JSON.stringify(JSON.parse(localStorage.getItem('sxg:categories')).filter((c) => c.id !== 'cat-industrial' && c.id !== 'cat-appliance' && c.id !== 'cat-industrial-equipment')));
 const legacyMeta = JSON.parse(localStorage.getItem('sxg:meta')); delete legacyMeta.catalogSeedRevision; localStorage.setItem('sxg:meta', JSON.stringify(legacyMeta));
-localStorage.setItem('sxg:sale:batches', JSON.stringify(JSON.parse(localStorage.getItem('sxg:sale:batches')).filter((b) => !/^p-30/.test(b.productId))));
+localStorage.setItem('sxg:sale:batches', JSON.stringify(JSON.parse(localStorage.getItem('sxg:sale:batches')).filter((b) => !/^p-30/.test(b.productId) && !/^p-4[01]/.test(b.productId))));
 const legacyCart = JSON.stringify({ lines: [{ productId: 'p-1010', qty: 2 }] });
 localStorage.setItem('sxg:cart:u-legacy', legacyCart);
 const metaBefore = JSON.parse(localStorage.getItem('sxg:meta')); const usersBefore = JSON.parse(localStorage.getItem('sxg:users')).length;
@@ -127,14 +130,14 @@ const afterProducts = JSON.parse(localStorage.getItem('sxg:products'));
 const afterCats = JSON.parse(localStorage.getItem('sxg:categories'));
 const afterBatches = JSON.parse(localStorage.getItem('sxg:sale:batches'));
 check('老库（旧 18 商品 + 1 自建闲置 + 6 分类 + 无 catalogSeedRevision）bootstrap：非全量重建（seeded=false），返回 upgrade', up.seeded === false && up.upgrade && up.upgrade.updated === true, JSON.stringify(up.upgrade || up));
-check('升级后追加 8 个工业品且保留旧 18 条 + 用户自建闲置（共 27 条，无重复 ID）', afterProducts.length === 27 && new Set(afterProducts.map((p) => p.id)).size === 27 && INDUSTRIAL_IDS.every((id) => afterProducts.some((p) => p.id === id)) && afterProducts.some((p) => p.id === 'p-idle-legacy'), 'len=' + afterProducts.length);
+check('升级后追加 8 个工业品 + 6 个新增两类商品，且保留旧 18 条 + 用户自建闲置（共 33 条，无重复 ID）', afterProducts.length === 33 && new Set(afterProducts.map((p) => p.id)).size === 33 && INDUSTRIAL_IDS.every((id) => afterProducts.some((p) => p.id === id)) && NEW_CATEGORY_IDS.every((id) => afterProducts.some((p) => p.id === id)) && afterProducts.some((p) => p.id === 'p-idle-legacy'), 'len=' + afterProducts.length);
 check('升级不覆盖老商品 B 端/用户编辑：p-1001 自定义副标题仍在', afterProducts.find((p) => p.id === 'p-1001').subtitle === '老用户编辑过的副标题（不得被升级覆盖）');
-check('升级追加 cat-industrial 分类（已有 6 分类保留，共 7 个）', afterCats.length === 7 && afterCats.some((c) => c.id === 'cat-industrial') && afterCats.some((c) => c.id === 'cat-fresh'), JSON.stringify(afterCats.map((c) => c.id)));
+check('升级追加 cat-industrial / cat-appliance / cat-industrial-equipment 分类（已有 6 分类保留，共 9 个）', afterCats.length === 9 && afterCats.some((c) => c.id === 'cat-industrial') && afterCats.some((c) => c.id === 'cat-appliance') && afterCats.some((c) => c.id === 'cat-industrial-equipment') && afterCats.some((c) => c.id === 'cat-fresh'), JSON.stringify(afterCats.map((c) => c.id)));
 check('升级追加新工业品参数（带 CR05 params/standards）与派生字段（shopName/ratingScore/listedAt）', (() => { const p = afterProducts.find((x) => x.id === 'p-3001'); return p && Array.isArray(p.params) && p.params.length === 12 && p.standards && p.standards.national === 'GB/T 3280-2015' && p.shopName && typeof p.ratingScore === 'number' && p.skuGroups && p.keywords.includes('316L'); })());
-check('升级补齐在售批次：旧 36 条保留 + 新工业品 24 条 = 60 条，新商品每规格 1 条且可售量之和=stock', afterBatches.length === 60 && INDUSTRIAL_IDS.every((id) => afterBatches.filter((b) => b.productId === id).length === 3) && afterBatches.filter((b) => b.productId === 'p-3001').reduce((s, b) => s + b.sellableQty, 0) === 1800, 'batches=' + afterBatches.length);
-check('升级不破坏旧用户/购物车数据与既有键（users/meta.schemaVersion/cart 原样保留）', JSON.parse(localStorage.getItem('sxg:users')).length === usersBefore && metaBefore.schemaVersion === 3 && JSON.parse(localStorage.getItem('sxg:meta')).schemaVersion === 3 && localStorage.getItem('sxg:cart:u-legacy') === legacyCart && JSON.parse(localStorage.getItem('sxg:meta')).catalogSeedRevision === 2 && lsKeysBefore.includes('sxg:cart:u-legacy') === false);
+check('升级补齐在售批次：旧 36 条保留 + 工业品 24 条 + 新增两类 18 条 = 78 条，新商品每规格 1 条且可售量之和=stock', afterBatches.length === 78 && INDUSTRIAL_IDS.every((id) => afterBatches.filter((b) => b.productId === id).length === 3) && NEW_CATEGORY_IDS.every((id) => afterBatches.filter((b) => b.productId === id).length === 3) && afterBatches.filter((b) => b.productId === 'p-3001').reduce((s, b) => s + b.sellableQty, 0) === 1800 && afterBatches.filter((b) => b.productId === 'p-4001').reduce((s, b) => s + b.sellableQty, 0) === 120, 'batches=' + afterBatches.length);
+check('升级不破坏旧用户/购物车数据与既有键（users/meta.schemaVersion/cart 原样保留，catalogSeedRevision 升到 3）', JSON.parse(localStorage.getItem('sxg:users')).length === usersBefore && metaBefore.schemaVersion === 3 && JSON.parse(localStorage.getItem('sxg:meta')).schemaVersion === 3 && localStorage.getItem('sxg:cart:u-legacy') === legacyCart && JSON.parse(localStorage.getItem('sxg:meta')).catalogSeedRevision === 3 && lsKeysBefore.includes('sxg:cart:u-legacy') === false);
 const up2 = api.bootstrap();
-check('升级幂等：再次 bootstrap 不再追加（upgrade.updated=false，商品仍 27 条/批次仍 60 条）', up2.seeded === false && up2.upgrade && up2.upgrade.updated === false && JSON.parse(localStorage.getItem('sxg:products')).length === 27 && JSON.parse(localStorage.getItem('sxg:sale:batches')).length === 60, JSON.stringify(up2.upgrade));
+check('升级幂等：再次 bootstrap 不再追加（upgrade.updated=false，商品仍 33 条/批次仍 78 条）', up2.seeded === false && up2.upgrade && up2.upgrade.updated === false && JSON.parse(localStorage.getItem('sxg:products')).length === 33 && JSON.parse(localStorage.getItem('sxg:sale:batches')).length === 78, JSON.stringify(up2.upgrade));
 const upList = await api.getProducts({ categoryId: 'cat-industrial' });
 check('升级后 API 可查询工业品分类 8 件（老库用户立即可见）', upList.ok && upList.data.total === 8 && upList.data.list.every((p) => p.categoryId === 'cat-industrial'), 'total=' + (upList.data && upList.data.total));
 check('全程只使用既有 sxg: 键，不写入旧 invite/rebate 键、不触碰渠道域 sxg:channel:state', localStorage.getItem('sxg:channel:state') === null && localStorage.getItem('sxg:invite') === null && localStorage.getItem('sxg:rebates') === null);

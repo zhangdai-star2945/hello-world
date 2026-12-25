@@ -30,6 +30,7 @@ import {
   SEARCH_LIMITS,
   SEARCH_RULES,
   SEARCH_SORTS,
+  normalizeSearchSort,
   SESSION_RULES,
   SCHEMA_VERSION,
   STORAGE_KEYS,
@@ -49,7 +50,9 @@ import {
   storageKey,
   FILTER_ALL,
 } from '../core/constants.js';
+import { LEGACY_PAYMENT, PAYMENT_STATUS, cartSignatureOf, paymentMethodOf } from '../core/payment.js';
 import {
+  maskPhone,
   normalizePhone,
   validateAgreeTerms,
   validateConfirmPassword,
@@ -86,15 +89,22 @@ import {
   SALE_MODE,
   allocateBatchQty,
   batchCertSummary,
+  deriveBatchListing,
   saleStateOf,
   withBatchListing,
 } from '../core/domain.js';
-import { calcCartTotals, calcLineTotalCents } from '../core/money.js';
+import { LISTING_STATUS } from '../core/constants.js';
+import { calcCartTotals, calcLineTotalCents, formatCents } from '../core/money.js';
 import { buildSuggestions, normalizeText, relaxedSearch, searchCatalog } from '../core/search.js';
 import { dealHeatMap, fallbackRankList, hotKeywords, rankByDeal, rankBySearch, windowRange } from '../core/ranking.js';
 import { local, session as sessionStore } from './storage.js';
 // P0 地基：需求历史旁路记录（内部全部 try/catch，失败绝不影响下单/预定）
 import demandApi from './demand-api.js';
+// 制度C：零售履约与售后纯状态机 + 通知收件箱
+import * as afterSale from '../core/order-after-sale.js';
+import notifications from './notifications-api.js';
+// 激励纠偏 §1.2：商家平台服务评分（纯函数）+ 存储由本模块所有（sxg:merchant:reputation）
+import * as reputation from '../core/merchant-reputation.js';
 
 /* ============================ 基础设施 ============================ */
 
@@ -132,6 +142,9 @@ const SEED_CATEGORIES = [
   { id: 'cat-digital', name: '数码家电', emoji: '📱', desc: '耳机台灯小家电，周末换新正合适', order: 5 },
   { id: 'cat-sport', name: '运动户外', emoji: '🏃', desc: '周末出门动一动，装备先备好', order: 6 },
   { id: 'cat-industrial', name: '工业品', emoji: '🏭', desc: '金属材料、化工原料、精密零部件，企业采购与工业配套', order: 7 },
+  // 2026-12-24 用户要求：分类整理并新增「家用电器」「工业设备」两类（order 8 / 9；旧 7 类与顺序不变）
+  { id: 'cat-appliance', name: '家用电器', emoji: '🧊', desc: '空调冰箱洗衣机，送装入户更省心', order: 8 },
+  { id: 'cat-industrial-equipment', name: '工业设备', emoji: '🛠️', desc: '钻铣空压冷水机，企业采购与产线配套', order: 9 },
 ];
 
 /** 分类 id → 中文名（CR-02 参数表「分类」行使用；由 SEED_CATEGORIES 派生，避免第二份真源） */
@@ -505,6 +518,123 @@ const INDUSTRIAL_PRODUCTS = [
 ];
 
 /**
+ * 2026-12-24 新增分类种子商品（6 条：家用电器 p-4001…p-4003、工业设备 p-4101…p-4103）
+ * 追加在种子末尾：旧 26 条的商品下标 / listedAt / 批次货号前缀保持不变；
+ * 字段对齐既有 p-3001 工业品与 p-2001 商品结构（价格整数分 / 三档规格首项 delta=0 / 库存可被 3 整除 / 5 句描述 /
+ * 卖点与证据 / taxIncluded）。证据与资质编号均为演示口径，不对应真实证书。
+ */
+const NEW_CATEGORY_PRODUCTS = [
+  {
+    id: 'p-4001', title: '1.5匹 新一级能效 变频冷暖空调（壁挂式）', subtitle: 'APF 5.30 新一级能效 · 自清洁 · 送装入户', categoryId: 'cat-appliance',
+    brand: '凉夏', keywords: ['空调', '变频空调', '壁挂空调', '1.5匹', '新一级能效', '冷暖空调'],
+    priceCents: 269900, originPriceCents: 329900, sales: 1260, tags: ['新一级能效', '送装入户', '整机6年质保'], emoji: '❄️', stock: 120, unit: '台', specLabel: '规格',
+    specs: [{ id: 's-1p5', label: '1.5匹 挂机', priceDeltaCents: 0 }, { id: 's-1p5-pro', label: '1.5匹 自清洁Pro', priceDeltaCents: 30000 }, { id: 's-2p', label: '2匹 柜机', priceDeltaCents: 130000 }],
+    dealId: null, rating: 97, taxIncluded: true,
+    sellingPoints: [
+      { text: '新一级能效 · APF 5.30', evidence: { type: 'cert', label: '新一级能效认证', code: 'NL-2026-04101', issuer: '中国能效标识管理中心（演示）', issuedAt: '2026-02-20' } },
+      { text: '送装入户 · 整机 6 年质保', evidence: { type: 'report', label: '出厂质检报告', code: 'KT-2026-0725', issuer: '家用电器质量检验检测中心（演示）', issuedAt: '2026-05-12' } },
+    ],
+    desc: [
+      '1.5 匹变频冷暖壁挂机，适用 15–23㎡ 卧室或小客厅，额定制冷量 3500W、制热量 5000W。',
+      '新一级能效，全年能源消耗效率 APF 5.30，相比旧三级能效机型预计每年省电约 22%。',
+      '全直流变频压缩机，低至 18dB 静音睡眠风，支持 56℃ 高温自清洁与独立除湿。',
+      '送装入户含标准支架与 3 米铜管，高空作业与旧机拆装按现场情况另计（演示口径）。',
+      '整机 6 年质保、压缩机 10 年质保，全国联保；演示商品不产生真实安装服务。',
+    ],
+  },
+  {
+    id: 'p-4002', title: '540L 十字对开门风冷无霜冰箱（一级能效）', subtitle: '双变频控温 · 母婴级净味 · 送装入户', categoryId: 'cat-appliance',
+    brand: '鲜度', keywords: ['冰箱', '十字门冰箱', '对开门冰箱', '540L', '风冷无霜', '家用电器'],
+    priceCents: 459900, originPriceCents: 559900, sales: 860, tags: ['风冷无霜', '一级能效', '送装入户'], emoji: '🧊', stock: 81, unit: '台', specLabel: '规格',
+    specs: [{ id: 's-540-gray', label: '540L 星岩灰', priceDeltaCents: 0 }, { id: 's-540-white', label: '540L 零嵌白', priceDeltaCents: 20000 }, { id: 's-610', label: '610L 法式四门', priceDeltaCents: 90000 }],
+    dealId: null, rating: 97, taxIncluded: true,
+    sellingPoints: [
+      { text: '风冷无霜 · 双变频控温', evidence: { type: 'report', label: '能效检测报告', code: 'BX-2026-0412', issuer: '家用电器质量检验检测中心（演示）', issuedAt: '2026-04-02' } },
+      { text: '母婴级净味 · 除菌率 99.9%', evidence: { type: 'test', label: '除菌检测报告', code: 'JX-2026-0331', issuer: '中国家用电器研究院（演示）', issuedAt: '2026-03-31' } },
+    ],
+    desc: [
+      '540L 大容量十字对开门设计，冷藏 347L、冷冻 193L，整只羊腿与整箱囤货都能分区收纳。',
+      '风冷无霜制冷，双变频压缩机与风机按需调节，箱内温差波动小，果蔬不易风干。',
+      '母婴级净味模块搭配活性炭滤网，对大肠杆菌、金黄色葡萄球菌除菌率 99.9%（演示检测口径）。',
+      '一级能效，日耗电量约 0.85 度；面板采用星岩灰肤感玻璃，零嵌白款可贴合橱柜安装。',
+      '送装入户含拆箱摆位与调平，整机 1 年质保、压缩机 10 年质保；演示商品不产生真实安装服务。',
+    ],
+  },
+  {
+    id: 'p-4003', title: '10kg 滚筒洗烘一体机（除菌螨 · 一级能效）', subtitle: '洗烘一体 · 蒸汽除菌螨 · 超薄嵌入', categoryId: 'cat-appliance',
+    brand: '净界', keywords: ['洗衣机', '滚筒洗衣机', '洗烘一体', '10kg', '除菌螨', '家用电器'],
+    priceCents: 239900, originPriceCents: 299900, sales: 1040, tags: ['洗烘一体', '除菌螨', '一级能效', '送装入户'], emoji: '🌀', stock: 96, unit: '台', specLabel: '规格',
+    specs: [{ id: 's-10-wd', label: '10kg 洗烘一体', priceDeltaCents: 0 }, { id: 's-12-wd', label: '12kg 洗烘一体', priceDeltaCents: 60000 }, { id: 's-10-w', label: '10kg 单洗', priceDeltaCents: -40000 }],
+    dealId: null, rating: 96, taxIncluded: true,
+    sellingPoints: [
+      { text: '洗烘一体 · 蒸汽除菌螨', evidence: { type: 'test', label: '除菌率检测报告', code: 'XJ-2026-0318', issuer: '家用电器质量检验检测中心（演示）', issuedAt: '2026-03-18' } },
+      { text: '一级能效 · 十年电机包修', evidence: { type: 'cert', label: '一级能效认证', code: 'NL-2026-04306', issuer: '中国能效标识管理中心（演示）', issuedAt: '2026-02-26' } },
+    ],
+    desc: [
+      '10kg 大筒径洗烘一体，598mm 超薄机身可嵌入 600mm 标准柜体，一次洗净四件套加全家衣物。',
+      'BLDC 变频电机搭配 1.08 洗净比，一级能效；烘干采用冷凝除湿，衣干即停不过烘。',
+      '蒸汽除菌螨程序对尘螨去除率 99.9%、对大肠杆菌除菌率 99.99%（演示检测口径），婴童衣物更安心。',
+      '支持 15 分钟快洗、羽绒服洗护与筒自洁，触控彩屏可预约 24 小时错峰洗衣。',
+      '送装入户含进水管与调平，电机 10 年包修、整机 3 年质保；演示商品不产生真实安装服务。',
+    ],
+  },
+  {
+    id: 'p-4101', title: '数控小型钻铣床 ZX-45 变频无刷（工业级）', subtitle: '钻孔铣削攻丝一体 · 定位精度 ±0.02mm · 整机质保 2 年', categoryId: 'cat-industrial-equipment',
+    brand: '精工机床', keywords: ['钻铣床', '数控钻铣床', '小型铣床', 'ZX-45', '工业设备', '机床'],
+    priceCents: 1280000, originPriceCents: 1480000, sales: 86, tags: ['企业采购', '整机质保2年', '支持定制夹具', '送货上门'], emoji: '🛠️', stock: 18, unit: '台', specLabel: '规格',
+    specs: [{ id: 's-750', label: '台钻款 750W', priceDeltaCents: 0 }, { id: 's-1100', label: '钻铣款 1100W', priceDeltaCents: 180000 }, { id: 's-cnc1500', label: '数控款 1500W', priceDeltaCents: 320000 }],
+    dealId: null, rating: 97, taxIncluded: true,
+    sellingPoints: [
+      { text: '主轴径向跳动 ≤0.02mm', evidence: { type: 'test', label: '出厂精度检测报告', code: 'JC-2026-0186', issuer: '机械设备质量检验检测中心（演示）', issuedAt: '2026-04-16' } },
+      { text: 'HT250 铸铁机身 · 整机质保 2 年', evidence: { type: 'report', label: '材质检测报告', code: 'CL-2026-0227', issuer: '金属材料检测中心（演示）', issuedAt: '2026-02-27' } },
+    ],
+    desc: [
+      'ZX-45 小型钻铣床，支持钻孔、立铣、攻丝与镗孔，最大钻孔直径 45mm，工作台行程 500×200mm。',
+      '无刷变频主轴 750W–1500W 三档可选，转速 100–3000r/min 无级可调，低转速大扭矩。',
+      'HT250 整体铸铁机身经时效处理，主轴径向跳动 ≤0.02mm，定位精度 ±0.02mm（出厂检测演示口径）。',
+      '数控款配三轴数显与简易数控系统，可存储 50 组加工程序，适合小批量多品种零件加工。',
+      '整机质保 2 年、主轴质保 3 年，送货上门含调试培训；支持定制夹具与加装防护罩。',
+    ],
+  },
+  {
+    id: 'p-4102', title: '工业冷水机 5HP 风冷式 水冷循环机组', subtitle: '风冷一体免冷却塔 · 控温 ±0.5℃ · 激光/注塑/电镀配套', categoryId: 'cat-industrial-equipment',
+    brand: '冰工制冷', keywords: ['冷水机', '工业冷水机', '风冷冷水机', '5HP', '水冷机组', '工业设备'],
+    priceCents: 2680000, originPriceCents: 2980000, sales: 64, tags: ['企业采购', '送货上门', '整机质保1年', '支持定制'], emoji: '💧', stock: 15, unit: '台', specLabel: '规格',
+    specs: [{ id: 's-5hp', label: '5HP 风冷式', priceDeltaCents: 0 }, { id: 's-3hp', label: '3HP 风冷式', priceDeltaCents: -680000 }, { id: 's-10hp', label: '10HP 水冷式', priceDeltaCents: 1280000 }],
+    dealId: null, rating: 96, taxIncluded: true,
+    sellingPoints: [
+      { text: '控温精度 ±0.5℃', evidence: { type: 'test', label: '性能检测报告', code: 'LS-2026-0209', issuer: '制冷设备质量检验检测中心（演示）', issuedAt: '2026-04-09' } },
+      { text: '压缩机 3 年质保 · 全国联保', evidence: { type: 'cert', label: '工业品合格认证', code: 'CP-2026-0155', issuer: '机械设备质量检验检测中心（演示）', issuedAt: '2026-03-05' } },
+    ],
+    desc: [
+      '5HP 风冷式工业冷水机，名义制冷量 13.5kW，风冷一体结构无需冷却塔，插电接管即可运行。',
+      '微电脑温控器控温精度 ±0.5℃，出水温度 5–30℃ 可调，适用于激光设备、注塑模具、电镀槽与实验室冷却。',
+      '采用涡旋压缩机与翅片式冷凝器，带高低压保护、缺相保护与防冻保护，运行稳定故障率低。',
+      '标配 304 不锈钢水箱与 1 寸水泵接口，可选 3HP 风冷式或 10HP 水冷式，支持按现场工况定制。',
+      '整机质保 1 年、压缩机质保 3 年，送货上门含首次调试；演示商品不产生真实安装服务。',
+    ],
+  },
+  {
+    id: 'p-4103', title: '螺杆式空气压缩机 7.5kW 静音一体机', subtitle: '一级能效 · 8bar 1.0m³/min · 含储气罐与冷干机', categoryId: 'cat-industrial-equipment',
+    brand: '气动源', keywords: ['空压机', '螺杆空压机', '空气压缩机', '7.5kW', '静音空压机', '工业设备'],
+    priceCents: 1880000, originPriceCents: 2180000, sales: 93, tags: ['企业采购', '一级能效', '送货上门', '含安装调试'], emoji: '💨', stock: 24, unit: '台', specLabel: '规格',
+    specs: [{ id: 's-7p5', label: '7.5kW 380V', priceDeltaCents: 0 }, { id: 's-11', label: '11kW 380V', priceDeltaCents: 420000 }, { id: 's-15', label: '15kW 380V', priceDeltaCents: 980000 }],
+    dealId: null, rating: 97, taxIncluded: true,
+    sellingPoints: [
+      { text: '一级能效 · 比功率 7.2kW/(m³/min)', evidence: { type: 'cert', label: '一级能效认证', code: 'KY-2026-0478', issuer: '中国通用机械工业协会（演示）', issuedAt: '2026-04-21' } },
+      { text: '整机静音 ≤65dB(A)', evidence: { type: 'test', label: '噪音检测报告', code: 'ZY-2026-0312', issuer: '机械设备质量检验检测中心（演示）', issuedAt: '2026-03-12' } },
+    ],
+    desc: [
+      '7.5kW 永磁变频螺杆空压机，排气压力 8bar、排气量 1.0m³/min，可同时带动多把气动工具与喷漆设备。',
+      '一级能效，比功率 7.2kW/(m³/min)；变频机按用气量自动调节转速，卸载损耗低，比定频机型省电约 25%。',
+      '箱式静音一体机，整机噪音 ≤65dB(A)，内置储气罐、冷干机与三级过滤，出气露点低、含油量小。',
+      '7 寸触摸屏显示压力、温度与运行时间，支持定时启停与故障报警；另可选 11kW / 15kW 机型。',
+      '含送货上门、安装调试与管路对接指导，整机质保 1 年、主机头质保 2 年；演示商品不产生真实安装服务。',
+    ],
+  },
+];
+
+/**
  * 既有 12 条的检索字段补全表（01b §8.2：brand 允许空串，keywords 必填 2–8 个、归一化后 2–10 字）
  * 以「补丁表」形式提供，避免改写 01 §6.7 已冻结的价格 / 销量 / 标签数据。
  */
@@ -530,12 +660,19 @@ const PRODUCT_SEARCH_PATCH = {
   'p-3006': { brand: '微科焊接材料', keywords: ['无铅锡膏', '锡膏', 'SAC305', '焊锡膏', 'SMT', '焊接材料', 'Type4'] },
   'p-3007': { brand: '恒动轴承', keywords: ['深沟球轴承', '轴承', '6205', '6205-2RS', '滚动轴承', 'GCr15', '密封轴承'] },
   'p-3008': { brand: '蓝海新材料', keywords: ['环氧树脂', 'E-51', 'EP-51', '双酚A', '环氧胶', '电子灌封', '树脂'] },
+  // 2026-12-24 新增两类种子（brand / keywords 已在商品对象内完整给出，这里保留同口径补丁便于统一查阅）
+  'p-4001': { brand: '凉夏', keywords: ['空调', '变频空调', '壁挂空调', '1.5匹', '新一级能效', '冷暖空调'] },
+  'p-4002': { brand: '鲜度', keywords: ['冰箱', '十字门冰箱', '对开门冰箱', '540L', '风冷无霜', '家用电器'] },
+  'p-4003': { brand: '净界', keywords: ['洗衣机', '滚筒洗衣机', '洗烘一体', '10kg', '除菌螨', '家用电器'] },
+  'p-4101': { brand: '精工机床', keywords: ['钻铣床', '数控钻铣床', '小型铣床', 'ZX-45', '工业设备', '机床'] },
+  'p-4102': { brand: '冰工制冷', keywords: ['冷水机', '工业冷水机', '风冷冷水机', '5HP', '水冷机组', '工业设备'] },
+  'p-4103': { brand: '气动源', keywords: ['空压机', '螺杆空压机', '空气压缩机', '7.5kW', '静音空压机', '工业设备'] },
 };
 
 /** 旧版种子目录（01 §6.7 的 12 条 + CR-01 的 6 条 = 18 条）；用于判断老库是否需要非破坏性追加工业品 */
 const LEGACY_SEED_PRODUCTS = BASE_PRODUCTS.filter((product) => !/^p-20/.test(product.id)).concat(CR01_PRODUCTS);
-/** 商品种子全量：旧 18 条 + task-81 工业品 8 条 = 26 条 */
-const SEED_PRODUCTS = LEGACY_SEED_PRODUCTS.concat(INDUSTRIAL_PRODUCTS);
+/** 商品种子全量：旧 18 条 + task-81 工业品 8 条 + 2026-12-24 新增两类 6 条 = 32 条 */
+const SEED_PRODUCTS = LEGACY_SEED_PRODUCTS.concat(INDUSTRIAL_PRODUCTS).concat(NEW_CATEGORY_PRODUCTS);
 
 /* ------------------------------------------------------------------ *
  * CR-05 · 代表性商品的结构化规格参数 + 执行标准（docs/15 §三 3.1）
@@ -779,6 +916,103 @@ const CR05_PROFILES = {
     ],
     standards: { national: 'GB/T 13657-2011', quality: '环氧值 0.51–0.54', extra: '环氧当量 184–195 g/eq' },
   },
+  /* ---------- 2026-12-24 新增分类（家用电器 / 工业设备）：11–12 行四分组参数、国标与可筛选键 ---------- */
+  'p-4001': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '凉夏', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '类型', value: '壁挂式冷暖变频空调', filterable: true, key: 'type' },
+      { group: '基础参数', label: '产地', value: '广东珠海', filterable: true, key: 'origin' },
+      { group: '基础参数', label: '适用面积', value: '15–23㎡ 卧室 / 小客厅' },
+      { group: '规格参数', label: '匹数 / 制冷量', value: '1.5 匹 · 额定制冷量 3500W' },
+      { group: '规格参数', label: '能效等级', value: '新一级能效 · APF 5.30', filterable: true, key: 'grade' },
+      { group: '规格参数', label: '噪音', value: '室内机最低 18dB(A) 睡眠风' },
+      { group: '规格参数', label: '循环风量', value: '750m³/h · 支持 56℃ 高温自清洁' },
+      { group: '执行标准', label: '能效标准', value: 'GB 21455-2019 房间空气调节器能效限定值及能效等级' },
+      { group: '执行标准', label: '安全标准', value: 'GB 4706.1-2005 / GB 4706.32-2012' },
+      { group: '质量与证明', label: '能效标识与质保', value: '能效备案 NL-2026-04101（演示）；整机 6 年质保、压缩机 10 年质保，随货附说明书、保修卡与出厂质检报告' },
+    ],
+    standards: { national: 'GB 21455-2019', quality: '新一级能效（APF 5.30）', extra: 'GB 4706.1-2005 / GB 4706.32-2012' },
+  },
+  'p-4002': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '鲜度', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '类型', value: '十字对开门风冷无霜冰箱', filterable: true, key: 'type' },
+      { group: '基础参数', label: '产地', value: '安徽合肥', filterable: true, key: 'origin' },
+      { group: '基础参数', label: '面板材质', value: '星岩灰肤感玻璃（零嵌白款可选）', filterable: true, key: 'material' },
+      { group: '规格参数', label: '总容积', value: '540L（冷藏 347L + 冷冻 193L）' },
+      { group: '规格参数', label: '能效等级', value: '一级能效 · 日耗电约 0.85 度', filterable: true, key: 'grade' },
+      { group: '规格参数', label: '制冷方式', value: '风冷无霜 · 双变频压缩机 + 风机' },
+      { group: '规格参数', label: '净味除菌', value: '母婴级净味模块 · 除菌率 99.9%（演示口径）' },
+      { group: '执行标准', label: '能效标准', value: 'GB 12021.2-2015 家用电冰箱耗电量限定值及能效等级' },
+      { group: '执行标准', label: '安全标准', value: 'GB 4706.1-2005 / GB 4706.13-2014' },
+      { group: '质量与证明', label: '检测报告与质保', value: '能效检测报告 BX-2026-0412、除菌检测报告 JX-2026-0331（均为演示）；整机 1 年质保、压缩机 10 年质保，送装入户含拆箱摆位与调平' },
+    ],
+    standards: { national: 'GB 12021.2-2015', quality: '一级能效（0.85 度/日）', extra: 'GB 4706.1-2005 / GB 4706.13-2014' },
+  },
+  'p-4003': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '净界', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '类型', value: '滚筒洗烘一体机（超薄嵌入）', filterable: true, key: 'type' },
+      { group: '基础参数', label: '产地', value: '江苏无锡', filterable: true, key: 'origin' },
+      { group: '基础参数', label: '电机', value: 'BLDC 变频电机（十年包修）', filterable: true, key: 'material' },
+      { group: '规格参数', label: '洗涤 / 烘干容量', value: '10kg 洗涤 · 7kg 烘干' },
+      { group: '规格参数', label: '洗净比 / 能效', value: '洗净比 1.08 · 一级能效', filterable: true, key: 'grade' },
+      { group: '规格参数', label: '机身尺寸', value: '598mm 超薄机身 · 可嵌入 600mm 标准柜体' },
+      { group: '规格参数', label: '除菌螨程序', value: '蒸汽除菌螨 · 尘螨去除率 99.9%（演示口径）' },
+      { group: '执行标准', label: '能效标准', value: 'GB 12021.4-2013 电动洗衣机能效限定值及能效等级' },
+      { group: '执行标准', label: '安全标准', value: 'GB 4706.1-2005 / GB 4706.24-2008' },
+      { group: '质量与证明', label: '检测报告与质保', value: '除菌率检测报告 XJ-2026-0318、能效备案 NL-2026-04306（均为演示）；整机 3 年质保、电机 10 年包修，送装入户含进水管与调平' },
+    ],
+    standards: { national: 'GB 12021.4-2013', quality: '一级能效（洗净比 1.08）', extra: 'GB 4706.1-2005 / GB 4706.24-2008' },
+  },
+  'p-4101': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '精工机床', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: 'HT250 灰口铸铁机身（时效处理）', filterable: true, key: 'material' },
+      { group: '基础参数', label: '型号', value: 'ZX-45（台钻 / 钻铣 / 数控三款）' },
+      { group: '基础参数', label: '产地', value: '山东滕州', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '最大钻孔直径', value: '45mm' },
+      { group: '规格参数', label: '主轴功率 / 转速', value: '750W–1500W 变频无刷 · 100–3000r/min 无级调速', filterable: true, key: 'grade' },
+      { group: '规格参数', label: '工作台行程', value: '500×200mm · 主轴径向跳动 ≤0.02mm' },
+      { group: '规格参数', label: '数控配置', value: '数控款配三轴数显与简易数控系统，可存储 50 组程序' },
+      { group: '执行标准', label: '通用技术条件', value: 'GB/T 9061-2006 金属切削机床 通用技术条件' },
+      { group: '执行标准', label: '电气安全', value: 'GB/T 5226.1-2019 机械电气安全 机械电气设备 第 1 部分：通用技术条件' },
+      { group: '质量与证明', label: '检测与质保', value: '出厂精度检测报告 JC-2026-0186、材质检测报告 CL-2026-0227（均为演示）；整机质保 2 年、主轴质保 3 年，送货上门含调试培训，支持定制夹具' },
+    ],
+    standards: { national: 'GB/T 9061-2006', quality: '定位精度 ±0.02mm', extra: 'GB/T 5226.1-2019' },
+  },
+  'p-4102': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '冰工制冷', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: '304 不锈钢水箱 · 涡旋压缩机 · 翅片式冷凝器', filterable: true, key: 'material' },
+      { group: '基础参数', label: '类型', value: '风冷一体式工业冷水机（免冷却塔）', filterable: true, key: 'type' },
+      { group: '基础参数', label: '产地', value: '广东东莞', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '匹数 / 制冷量', value: '5HP · 名义制冷量 13.5kW', filterable: true, key: 'grade' },
+      { group: '规格参数', label: '控温范围与精度', value: '5–30℃ 可调 · 控温精度 ±0.5℃' },
+      { group: '规格参数', label: '水泵与接口', value: '1 寸水泵接口 · 标配 304 不锈钢水箱' },
+      { group: '规格参数', label: '保护功能', value: '高低压保护、缺相保护、防冻保护' },
+      { group: '执行标准', label: '机组标准', value: 'GB/T 18430.1-2007 蒸气压缩循环冷水（热泵）机组 第 1 部分：工业或商业用及类似用途的冷水（热泵）机组' },
+      { group: '执行标准', label: '性能试验', value: 'GB/T 10870-2014 蒸气压缩循环冷水（热泵）机组 性能试验方法' },
+      { group: '质量与证明', label: '检测与质保', value: '性能检测报告 LS-2026-0209、工业品合格认证 CP-2026-0155（均为演示）；整机质保 1 年、压缩机质保 3 年，送货上门含首次调试' },
+    ],
+    standards: { national: 'GB/T 18430.1-2007', quality: '控温精度 ±0.5℃', extra: 'GB/T 10870-2014' },
+  },
+  'p-4103': {
+    params: [
+      { group: '基础参数', label: '品牌', value: '气动源', filterable: true, key: 'brand' },
+      { group: '基础参数', label: '材质', value: '永磁变频螺杆主机 · 箱式静音外壳', filterable: true, key: 'material' },
+      { group: '基础参数', label: '类型', value: '螺杆式空气压缩机 静音一体机', filterable: true, key: 'type' },
+      { group: '基础参数', label: '产地', value: '浙江宁波', filterable: true, key: 'origin' },
+      { group: '规格参数', label: '功率 / 电压', value: '7.5kW · 380V / 50Hz', filterable: true, key: 'grade' },
+      { group: '规格参数', label: '排气压力 / 排气量', value: '8bar · 1.0m³/min' },
+      { group: '规格参数', label: '能效', value: '一级能效 · 比功率 7.2kW/(m³/min)' },
+      { group: '规格参数', label: '噪音与配置', value: '整机噪音 ≤65dB(A) · 内置储气罐、冷干机与三级过滤' },
+      { group: '执行标准', label: '能效标准', value: 'GB 19153-2019 容积式空气压缩机能效限定值及能效等级' },
+      { group: '执行标准', label: '试验与产品标准', value: 'GB/T 3853-2017 容积式压缩机 验收试验；JB/T 6430-2014 一般用喷油螺杆空气压缩机' },
+      { group: '质量与证明', label: '检测与质保', value: '一级能效认证 KY-2026-0478、噪音检测报告 ZY-2026-0312（均为演示）；整机质保 1 年、主机头质保 2 年，送货上门含安装调试与管路对接指导' },
+    ],
+    standards: { national: 'GB 19153-2019', quality: '一级能效（比功率 7.2）', extra: 'GB/T 3853-2017 / JB/T 6430-2014' },
+  },
 };
 
 /** 取某商品的结构化资料（没有则 null，调用方据此回退 buildProductParams） */
@@ -808,6 +1042,8 @@ const SEED_CERT_ISSUER = {
   'cat-digital': '电子信息产品质量检验中心',
   'cat-sport': '体育用品质量检测中心',
   'cat-industrial': '工业品质量检验检测中心',
+  'cat-appliance': '家用电器质量检验检测中心',
+  'cat-industrial-equipment': '机械设备质量检验检测中心',
 };
 
 const SEED_CERT_BASE_AT = Date.UTC(2026, 0, 1);
@@ -887,6 +1123,59 @@ const SEED_DEALS = [  {
 ];
 
 /**
+ * 主打商品「卖点 + 证据」数据（2026-12-24 用户要求：卖点最好有证据，如花生油「物理压榨」配资格证/质检报告）
+ * 结构：sellingPoints:[{ text, evidence:{ type:'cert'|'report'|'test', label, code, issuer, issuedAt } }]
+ * 全部为演示口径的证书 / 报告编号与签发机构，不声称真实认证；由 withSearchFields 合并进商品（写库与读库归一均生效）。
+ * 新增 6 个种子商品的 sellingPoints 直接写在商品对象上；老库读库时同样会被本表的补丁补齐。
+ */
+const PRODUCT_SELLING_POINTS = {
+  'p-1005': [
+    { text: '物理压榨 · 一级压榨花生油', evidence: { type: 'cert', label: '压榨工艺认证', code: 'ZY-2026-0117', issuer: '山东省粮油行业协会（演示）', issuedAt: '2026-03-18' } },
+    { text: '浓香不掺兑 · 无溶剂残留', evidence: { type: 'report', label: '质检报告', code: 'QJ-2026-0452', issuer: '省粮油质量检验检测中心（演示）', issuedAt: '2026-04-02' } },
+  ],
+  'p-1001': [
+    { text: '0–4℃ 全程冷链直达', evidence: { type: 'test', label: '冷链温控检测', code: 'LL-2026-0108', issuer: '省农产品质量安全检测中心（演示）', issuedAt: '2026-01-08' } },
+    { text: '3J 大果 · 农残未检出', evidence: { type: 'report', label: '农残检测报告', code: 'NC-2026-0119', issuer: '省农产品质量安全检测中心（演示）', issuedAt: '2026-01-19' } },
+  ],
+  'p-1007': [
+    { text: '高蛋白 5.0g/100g', evidence: { type: 'test', label: '蛋白质检测报告', code: 'RP-2026-0126', issuer: '市食品质量检验检测中心（演示）', issuedAt: '2026-01-26' } },
+    { text: '2–6℃ 全程冷链', evidence: { type: 'report', label: '出厂检验合格证明', code: 'CY-2026-0125', issuer: '市食品质量检验检测中心（演示）', issuedAt: '2026-01-25' } },
+  ],
+  'p-1015': [
+    { text: '316 食品级不锈钢内胆', evidence: { type: 'report', label: '材质检测报告', code: 'CL-2026-0205', issuer: '日用消费品质量检测中心（演示）', issuedAt: '2026-02-05' } },
+    { text: '12 小时长效保温', evidence: { type: 'test', label: '保温性能检测', code: 'BW-2026-0206', issuer: '日用消费品质量检测中心（演示）', issuedAt: '2026-02-06' } },
+  ],
+  'p-1017': [
+    { text: '国 AA 级照度 · 无频闪', evidence: { type: 'test', label: '照度与频闪检测', code: 'TD-2026-0203', issuer: '电子信息产品质量检验中心（演示）', issuedAt: '2026-02-03' } },
+    { text: 'RG0 豁免级蓝光', evidence: { type: 'cert', label: 'CCC 认证', code: 'CCC-2026-0177', issuer: '中国质量认证中心（演示）', issuedAt: '2026-01-17' } },
+  ],
+  'p-3001': [
+    { text: '抗拉强度 ≥515MPa', evidence: { type: 'test', label: '力学性能检测', code: 'LX-2026-0068', issuer: '金属材料检测中心（演示）', issuedAt: '2026-01-18' } },
+    { text: '炉号全程可追溯 · 随货 MTC', evidence: { type: 'report', label: '材质证明书 MTC', code: 'MTC-316L-2026-021', issuer: '华东金属材料质量部（演示）', issuedAt: '2026-01-21' } },
+  ],
+  'p-1010': [
+    { text: '100% 原生木浆 · 3 层加厚', evidence: { type: 'report', label: '质检报告', code: 'ZJ-2026-0142', issuer: '日用消费品质量检测中心（演示）', issuedAt: '2026-02-14' } },
+    { text: '无荧光增白剂 · 母婴可用', evidence: { type: 'test', label: '荧光剂检测', code: 'YG-2026-0145', issuer: '日用消费品质量检测中心（演示）', issuedAt: '2026-02-15' } },
+  ],
+  'p-1008': [
+    { text: '六种坚果果干 · 充氮锁鲜', evidence: { type: 'report', label: '出厂检验报告', code: 'JG-2026-0131', issuer: '市食品质量检验检测中心（演示）', issuedAt: '2026-02-01' } },
+    { text: '独立小包 25g 控量', evidence: { type: 'test', label: '过氧化值检测', code: 'GY-2026-0133', issuer: '市食品质量检验检测中心（演示）', issuedAt: '2026-02-03' } },
+  ],
+  'p-1004': [
+    { text: '稻花香 2 号 · 一年一季', evidence: { type: 'cert', label: '地理标志保护产品', code: 'GI-2026-0042', issuer: '国家知识产权局（演示）', issuedAt: '2026-01-12' } },
+    { text: '当季新米 · 每批送检', evidence: { type: 'report', label: '质检报告', code: 'DM-2026-0128', issuer: '省粮油质量检验检测中心（演示）', issuedAt: '2026-01-28' } },
+  ],
+  'p-1011': [
+    { text: '八倍浓缩 · 一颗一桶', evidence: { type: 'test', label: '去污力检测', code: 'QW-2026-0161', issuer: '日用消费品质量检测中心（演示）', issuedAt: '2026-02-11' } },
+    { text: '除菌率 99.9%', evidence: { type: 'report', label: '除菌检测报告', code: 'CJ-2026-0163', issuer: '日用消费品质量检测中心（演示）', issuedAt: '2026-02-13' } },
+  ],
+  'p-1003': [
+    { text: '有机认证基地 · 自然成熟', evidence: { type: 'cert', label: '有机产品认证', code: 'ORG-2026-0088', issuer: '中绿华夏有机食品认证中心（演示）', issuedAt: '2026-01-22' } },
+    { text: '农残检测合格', evidence: { type: 'test', label: '农残检测报告', code: 'NC-2026-0089', issuer: '省农产品质量安全检测中心（演示）', issuedAt: '2026-01-23' } },
+  ],
+};
+
+/**
  * 补全检索字段（CR-01 §四·3 召回字段：name/brand/category/tags/keywords/description）
  * 01 §6.2 的商品模型没有 brand / keywords，这里按标题与标签推导默认值，避免逐条手写。
  *
@@ -902,8 +1191,12 @@ function withSearchFields(products, categoryNames) {
     const keywords = Array.isArray(product.keywords) && product.keywords.length
       ? product.keywords.slice()
       : (patch.keywords ? patch.keywords.slice() : Array.from(new Set([product.title, product.subtitle, ...(product.tags || [])].filter(Boolean))));
+    // 2026-12-24：卖点 + 证据（商品自带优先；否则取补丁表；没有证据的商品给空数组，卡片不渲染证据区）
+    const sellingPoints = Array.isArray(product.sellingPoints)
+      ? product.sellingPoints.slice()
+      : (PRODUCT_SELLING_POINTS[product.id] ? PRODUCT_SELLING_POINTS[product.id].map((item) => ({ ...item, evidence: { ...item.evidence } })) : []);
     // CR-02 §5.2：商品侧派生字段（评分 / 评价数 / 店铺 / 上架时间 / 多组 SKU / 参数表）——纯派生，不新增商品与分类
-    return decorateProduct({ ...product, brand, keywords }, index, names);
+    return decorateProduct({ ...product, brand, keywords, sellingPoints }, index, names);
   });
 }
 
@@ -1337,8 +1630,8 @@ function writeCatalog() {
   syncSeedSaleBatches();
 }
 
-/** 目录种子修订号：2 = 追加工业品分类与 8 个工业品案例（不升 SCHEMA_VERSION、不重置用户数据） */
-const CATALOG_SEED_REVISION = 2;
+/** 目录种子修订号：2 = 追加工业品分类与 8 个工业品案例；3 = 追加家用电器/工业设备两类与 6 个种子商品、卖点证据（不升 SCHEMA_VERSION、不重置用户数据） */
+const CATALOG_SEED_REVISION = 3;
 
 /**
  * 保证种子商品都有在售批次（不覆盖已有批次、不重复补）。
@@ -1998,6 +2291,12 @@ export async function deleteAccount(params = {}) {
   removeUser(guard.user.id);
   local.remove(storageKey.cart(guard.user.id));
   local.remove(storageKey.orders(guard.user.id));
+  // 制度C：注销账号时一并清除其个人通知（不触碰工厂共享收件箱与其他买家）
+  try {
+    notifications.clearNotificationsForTarget(guard.user.id);
+  } catch (error) {
+    /* 清理失败不影响注销 */
+  }
   local.remove(storageKey.lock(guard.user.phone));
   // QA-01：注销必须连同该账号的收货信息一并清除
   local.remove(storageKey.receiver(guard.user.id));
@@ -2609,15 +2908,72 @@ function applyBatchRulesForLines(lines, now) {
     }
     allocations.push({ productId: line.productId, specId: line.specId, allocations: alloc.allocations });
     line.batchIds = alloc.allocations.map((entry) => entry.batchId);
+    // B3 / 激励纠偏：保存每批精确分配量，供退款库存回补按原批次可售量回滚（旧订单缺此字段时按 batchIds 近似）
+    line.batchAllocations = alloc.allocations.map((entry) => ({ batchId: entry.batchId, qty: Math.max(0, Math.trunc(Number(entry.qty) || 0)) }));
   }
   applyBatchAllocations(allocations, now);
   return { ok: true, allocations };
+}
+
+/**
+ * V2-R3：订单号全局唯一（SO + 北京时间日期 + 日序；正常 4 位，>9999 自然扩为 5 位及以上）。
+ * 新建订单时扫描全部本地账号的 sxg:orders:* 与种子订单，取同日前缀的最大日序 +1（不低于 1）。
+ * 只影响新订单号：不迁移、不改写任何既有订单号；历史同号旧单仍按原值保留（生产按 userId|orderId 复合键兼容）。
+ */
+function nextGlobalOrderId(now) {
+  const datePrefix = buildOrderId(now, 1).slice(0, 10);
+  let maxSeq = 0;
+  const consider = (orders) => {
+    if (!Array.isArray(orders)) return;
+    for (const order of orders) {
+      const id = order && order.id ? String(order.id) : '';
+      if (!id.startsWith(datePrefix)) continue;
+      const tail = id.slice(datePrefix.length);
+      if (!/^\d+$/.test(tail)) continue;
+      const seq = Number(tail);
+      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  };
+  try {
+    for (const entry of scanAllOrders()) consider(entry.orders);
+  } catch (error) {
+    /* 枚举失败时至少继续用种子订单兜底；不阻断下单 */
+  }
+  try {
+    consider(buildSeedOrders());
+  } catch (error) {
+    /* 种子订单仅用于防碰撞：已持久化的种子单会被 scanAllOrders 覆盖 */
+  }
+  return buildOrderId(now, maxSeq + 1);
 }
 
 export async function createOrder(params = {}) {
   await wait();
   const guard = requireUser();
   if (guard.error) return guard.error;
+  // 支付（演示）：幂等键优先 —— 同一 clientToken 的重复提交/刷新重试只返回首次创建的订单，不重复建单扣库存
+  const clientToken = String(params.clientToken || '').trim().slice(0, 80);
+  if (clientToken) {
+    const existing = readOrders(guard.user.id).find((item) => item && item.clientToken === clientToken);
+    if (existing) {
+      const currentLines = readCart(guard.user.id);
+      return ok({ order: existing, lines: currentLines, totals: calcCartTotals(currentLines), idempotent: true });
+    }
+  }
+  // 支付方式：不传 → 旧版兼容默认（demo-legacy）；传了只接受四种演示方式，其余一律拒绝
+  const rawPaymentMethod = String(params.paymentMethod === null || params.paymentMethod === undefined ? '' : params.paymentMethod).trim();
+  let paymentMethod = LEGACY_PAYMENT.key;
+  let paymentMethodLabel = LEGACY_PAYMENT.label;
+  let paymentStatus = PAYMENT_STATUS.legacy;
+  if (rawPaymentMethod) {
+    const methodDef = paymentMethodOf(rawPaymentMethod);
+    if (!methodDef) {
+      return fail(ERROR_CODES.INVALID_PARAMS, '不支持的支付方式：演示环境仅支持微信支付、数字人民币、云闪付、银行卡转账', { field: 'paymentMethod' });
+    }
+    paymentMethod = methodDef.key;
+    paymentMethodLabel = methodDef.label;
+    paymentStatus = PAYMENT_STATUS.demoConfirmed;
+  }
   const receiver = {
     name: String((params.receiver && params.receiver.name) || '').trim(),
     phone: normalizePhone(params.receiver && params.receiver.phone),
@@ -2629,10 +2985,13 @@ export async function createOrder(params = {}) {
   const lines = readCart(guard.user.id);
   const totals = calcCartTotals(lines);
   if (!totals.hasSelection) return fail(ERROR_CODES.CART_EMPTY, MESSAGES.cart.emptyTitle);
+  // 支付页确认时带上草稿的勾选行签名：购物车在另一标签页被改动 → 拒绝并让用户回购物车重新确认
+  if (params.expectedLineSignature && String(params.expectedLineSignature) !== cartSignatureOf(totals.selectedLines)) {
+    return fail(ERROR_CODES.STATE_CONFLICT, '购物车内容已变化，请返回购物车重新确认后下单', { field: 'cart' });
+  }
 
   const now = nowTs();
   const orders = readOrders(guard.user.id);
-  const todayCount = orders.filter((order) => String(order.id).startsWith(buildOrderId(now, 1).slice(0, 10))).length;
   const selectedLines = totals.selectedLines.map((line) => {
     const item = { ...line };
     delete item.selected;
@@ -2646,7 +3005,7 @@ export async function createOrder(params = {}) {
   // CR-02 §5.3：订单店铺 / 品牌快照（取首行店铺；多店铺时页面显示「等 n 家店铺」）
   const orderShopIds = Array.from(new Set(selectedLines.map((item) => item.shopId).filter(Boolean)));
   const order = {
-    id: buildOrderId(now, todayCount + 1),
+    id: nextGlobalOrderId(now),
     userId: guard.user.id,
     status: ORDER_STATUS.paid,
     statusLabel: ORDER_STATUS_LABEL.paid,
@@ -2661,11 +3020,24 @@ export async function createOrder(params = {}) {
     receiver,
     createdAt: now,
     paidAt: now,
+    // 支付方式（演示）：仅记录用户选择与演示确认，不代表真实收款/到账
+    paymentMethod,
+    paymentMethodLabel,
+    paymentStatus,
+    paymentDemo: true,
+    ...(clientToken ? { clientToken } : {}),
+    // R5(3)：本单已在商品销量中计入（sales/soldCount +qty），退款完成时据此按整单数量回滚
+    salesCounted: true,
+    // 制度C：履约 / 售后字段（旧订单缺省时由 core/order-after-sale.js 派生默认值）
+    fulfillment: { status: 'unshipped', productionReady: false, readyAt: 0, readyBatchId: '', shippedAt: 0, carrier: '', trackingNo: '', completedAt: 0, events: [] },
+    afterSales: [],
   };
   const remaining = lines.filter((line) => line.selected !== true);
   writeOrders(guard.user.id, [order, ...orders]);
   writeCart(guard.user.id, remaining);
   local.set(storageKey.receiver(guard.user.id), receiver);
+  // R5(3)：商品销量计入（soldCount / sales 同步 +qty；失败不影响下单主流程）
+  applyProductSalesDelta(order.items, 1, now);
   // CR-01 R17：成交事件落库，供「最近高频成交榜」聚合
   appendDealEvents(
     order.items.map((item) => ({
@@ -2673,12 +3045,15 @@ export async function createOrder(params = {}) {
       qty: item.qty,
       unitPriceCents: item.priceCents,
       orderId: order.id,
+      ownerUserId: guard.user.id,
     })),
     now,
   );
   // P0：旁路记录需求历史（成交按订单行）+ 结算售罄时长；失败只打日志，不影响下单
   demandApi.recordOrderDemand(order.items, now);
   demandApi.syncStockout({ at: now });
+  // 制度C：通知买家 + 工厂（内部 try/catch，通知失败不影响下单）
+  notifyOrderCreated(order);
   return ok({ order, lines: remaining, totals: calcCartTotals(remaining) });
 }
 
@@ -2755,11 +3130,10 @@ export async function createOrderFromPlan(params = {}) {
   // 读的是**订单归属账号**的订单（不是会话账号）：替别人跑检查时两者会不同，
   // 读错会把「会话账号的订单」叠进「归属账号」的数组里（DESIGN-GAP-07 修复过程中踩到过）
   const orders = readOrders(owner.id);
-  const todayCount = orders.filter((order) => String(order.id).startsWith(buildOrderId(now, 1).slice(0, 10))).length;
   const orderShopIds = Array.from(new Set(items.map((item) => item.shopId).filter(Boolean)));
   const totalCents = items.reduce((sum, item) => sum + item.lineTotalCents, 0);
   const order = {
-    id: buildOrderId(now, todayCount + 1),
+    id: nextGlobalOrderId(now),
     // 订单归属：记到 owner 名下（无 ownerUserId 时 owner 就是当前登录账号，既有行为不变）
     userId: owner.id,
     status: ORDER_STATUS.paid,
@@ -2775,6 +3149,11 @@ export async function createOrderFromPlan(params = {}) {
     receiver,
     createdAt: now,
     paidAt: now,
+    // R5(3)：本单已在商品销量中计入，退款完成时按整单数量回滚
+    salesCounted: true,
+    // 制度C：履约 / 售后字段（旧订单缺省时由 core/order-after-sale.js 派生默认值）
+    fulfillment: { status: 'unshipped', productionReady: false, readyAt: 0, readyBatchId: '', shippedAt: 0, carrier: '', trackingNo: '', completedAt: 0, events: [] },
+    afterSales: [],
     // CR-03：定期购溯源（既有 createOrder 不写该字段，对老订单零影响）
     source: {
       type: 'plan',
@@ -2789,15 +3168,20 @@ export async function createOrderFromPlan(params = {}) {
 
   writeOrders(owner.id, [order, ...orders]);
   local.set(storageKey.receiver(owner.id), receiver);
+  // R5(3)：商品销量计入（定期购订单与购物车订单同一口径）
+  applyProductSalesDelta(items, 1, now);
   appendDealEvents(
     items.map((item) => ({
       productId: item.productId,
       qty: item.qty,
       unitPriceCents: item.priceCents,
       orderId: order.id,
+      ownerUserId: owner.id,
     })),
     now,
   );
+  // 制度C：通知订单归属买家 + 工厂（内部 try/catch，通知失败不影响下单）
+  notifyOrderCreated(order);
   return ok({ order });
 }
 
@@ -2857,10 +3241,13 @@ export async function createProduct(payload = {}) {
     written = local.set(STORAGE_KEYS.products, [product, ...list]);
   } catch (error) {
     // 兜底：理论上 storage.js 已 catch，这里只防 JSON 序列化之类的同步异常
+    try { local.set(STORAGE_KEYS.products, list); } catch (restoreError) { /* 忽略 */ }
     return fail(ERROR_CODES.QUOTA_EXCEEDED, MESSAGES.idle.quotaFailed, { field: 'images', data: { cause: String(error && error.message) } });
   }
   // 存储层写失败会返回 false 并降级为内存：持久化后端还在 = 真的配额不足（不是 Node 内存降级）
   if (written === false && local.persistent) {
+    // 回滚内存降级区里刚写入的新商品：失败后列表/详情不应出现未持久化的幽灵记录
+    local.set(STORAGE_KEYS.products, list);
     return fail(ERROR_CODES.QUOTA_EXCEEDED, MESSAGES.idle.quotaFailed, { field: 'images' });
   }
   return ok({ product });
@@ -2891,12 +3278,20 @@ export async function updateProductProfile(productId, patch = {}) {
   const index = list.findIndex((item) => item && item.id === productId);
   if (index < 0) return fail(ERROR_CODES.PRODUCT_NOT_FOUND, MESSAGES.product.notFound);
   const next = list.slice();
+  // 企业商品展示资料（含税声明 / 本地图片）：只有显式传入时才覆盖，旧调用（仅 params/standards）行为不变
   next[index] = {
     ...next[index],
     params: Array.isArray(patch.params) ? patch.params : next[index].params,
     standards: patch.standards && typeof patch.standards === 'object' ? patch.standards : next[index].standards,
+    ...(typeof patch.taxIncluded === 'boolean' ? { taxIncluded: patch.taxIncluded } : {}),
+    ...(Array.isArray(patch.images) ? { images: patch.images.slice(0, 6) } : {}),
   };
-  local.set(STORAGE_KEYS.products, next);
+  const written = local.set(STORAGE_KEYS.products, next);
+  if (written === false && local.persistent) {
+    // 回滚内存降级区：保存失败后读到的仍是旧数据，不出现半保存状态
+    local.set(STORAGE_KEYS.products, list);
+    return fail(ERROR_CODES.QUOTA_EXCEEDED, '本机存储空间不足，含税/图片未能保存；请减少图片数量或清理演示数据后重试', { field: 'images' });
+  }
   return ok({ product: next[index] });
 }
 
@@ -2941,9 +3336,10 @@ export async function getOrders(params = {}) {
   await wait(160, 380);
   const guard = requireUser();
   if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
   const status = params.status && params.status !== FILTER_ALL ? params.status : '';
   let orders = readOrders(guard.user.id).slice().sort((a, b) => b.createdAt - a.createdAt);
-  const stats = { all: orders.length, pending: 0, paid: 0, shipped: 0, done: 0, canceled: 0 };
+  const stats = { all: orders.length, pending: 0, paid: 0, shipped: 0, done: 0, canceled: 0, refunded: 0 };
   for (const order of orders) stats[order.status] = (stats[order.status] || 0) + 1;
   if (status) orders = orders.filter((order) => order.status === status);
   const savedCents = readOrders(guard.user.id).reduce((total, order) => total + (order.discountCents || 0), 0);
@@ -2954,6 +3350,7 @@ export async function getOrder(orderId) {
   await wait(120, 280);
   const guard = requireUser();
   if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
   const order = readOrders(guard.user.id).find((item) => item.id === orderId);
   if (!order) return fail(ERROR_CODES.ORDER_NOT_FOUND, MESSAGES.orders.loadFailed);
   return ok({ order });
@@ -2970,6 +3367,7 @@ export async function updateOrderStatus(params = {}) {
   await wait(140, 320);
   const guard = requireUser();
   if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
   const orderId = String(params.orderId || '');
   const action = String(params.action || '');
   const orders = readOrders(guard.user.id);
@@ -2983,14 +3381,33 @@ export async function updateOrderStatus(params = {}) {
       data: { status: order.status, action },
     });
   }
+  // 制度C：有处理中的售后时禁止确认收货（防止一边退货退款一边把订单确认完成）
+  if (action === 'confirm') {
+    const active = afterSale.activeAfterSale(order);
+    if (active) {
+      return fail(ERROR_CODES.AFTER_SALE_ACTIVE, '该订单有正在处理中的售后，暂不能确认收货', {
+        field: 'action',
+        data: { status: order.status, action, afterSaleId: active.id },
+      });
+    }
+  }
   const now = nowTs();
   const next = { ...order, status: entry.to, statusLabel: ORDER_STATUS_LABEL[entry.to] || entry.to, updatedAt: now };
   if (action === 'pay') next.paidAt = now;
-  if (action === 'confirm') next.receivedAt = now;
+  if (action === 'confirm') {
+    next.receivedAt = now;
+    const base = afterSale.withAfterSaleDefaults(order);
+    next.fulfillment = {
+      ...base.fulfillment,
+      status: 'completed',
+      completedAt: now,
+      events: [...base.fulfillment.events, { at: now, actor: 'buyer', type: 'received', title: '买家已确认收货', message: '订单已完成' }],
+    };
+  }
   if (action === 'cancel') next.canceledAt = now;
   orders[index] = next;
   writeOrders(guard.user.id, orders);
-  const stats = { all: orders.length, pending: 0, paid: 0, shipped: 0, done: 0, canceled: 0 };
+  const stats = { all: orders.length, pending: 0, paid: 0, shipped: 0, done: 0, canceled: 0, refunded: 0 };
   for (const item of orders) stats[item.status] = (stats[item.status] || 0) + 1;
   return ok({ order: next, stats, action, status: next.status, toast: entry.toast });
 }
@@ -3023,6 +3440,1485 @@ export async function buyAgain(orderId) {
   }
   writeCart(guard.user.id, lines);
   return ok({ added, skipped, lines, totals: calcCartTotals(lines) });
+}
+
+/* ==================== 制度C：零售订单履约 + 售后闭环 + 通知 ==================== */
+
+/**
+ * 工厂视角的订单定位：
+ *   · 订单号只在单个账号内唯一（SO + 日期 + 当日序号），跨账号可能撞号；
+ *   · getFulfillmentOrders 为每个订单归属账号签发不可读的 orderKey（仅本模块内存映射，不暴露 userId），
+ *     工厂页面回传 orderKey 精确定位；测试 / 直接调用也可显式传 ownerUserId；
+ *   · 既无 orderKey 也无 ownerUserId 且命中多个账号 → ORDER_AMBIGUOUS（不猜测、不误操作）。
+ */
+const ORDER_KEY_BY_USER = new Map();
+const ORDER_USER_BY_KEY = new Map();
+
+function orderKeyFor(ownerUserId) {
+  const uid = String(ownerUserId || '');
+  if (!uid) return '';
+  let token = ORDER_KEY_BY_USER.get(uid);
+  if (!token) {
+    token = 'ok_' + randomToken(8);
+    ORDER_KEY_BY_USER.set(uid, token);
+    ORDER_USER_BY_KEY.set(token, uid);
+  }
+  return token;
+}
+
+function scanAllOrders() {
+  const out = [];
+  if (typeof local.keys !== 'function') return out;
+  for (const key of local.keys()) {
+    if (!key || !String(key).startsWith(STORAGE_KEYS.ordersPrefix)) continue;
+    const ownerUserId = String(key).slice(STORAGE_KEYS.ordersPrefix.length);
+    if (!ownerUserId) continue;
+    const orders = local.get(key, []);
+    if (!Array.isArray(orders)) continue;
+    out.push({ ownerUserId, key, orders });
+  }
+  return out;
+}
+
+function locateOrderEverywhere(params = {}) {
+  const orderId = String(params.orderId || '');
+  const token = params.orderKey ? String(params.orderKey) : '';
+  const hint = (token && ORDER_USER_BY_KEY.get(token)) || (params.ownerUserId ? String(params.ownerUserId) : '');
+  if (!orderId) return { error: fail(ERROR_CODES.ORDER_NOT_FOUND, MESSAGES.orders.loadFailed, { field: 'orderId' }) };
+  const matches = [];
+  for (const entry of scanAllOrders()) {
+    if (hint && entry.ownerUserId !== hint) continue;
+    const index = entry.orders.findIndex((order) => order && order.id === orderId);
+    if (index >= 0) matches.push({ ownerUserId: entry.ownerUserId, orders: entry.orders, index, order: entry.orders[index] });
+  }
+  if (!matches.length) return { error: fail(ERROR_CODES.ORDER_NOT_FOUND, MESSAGES.orders.loadFailed, { field: 'orderId' }) };
+  if (matches.length > 1) {
+    return { error: fail(ERROR_CODES.ORDER_AMBIGUOUS, '订单号在多个账号下重复，请刷新履约列表后重试', { field: 'orderKey' }) };
+  }
+  return { found: matches[0] };
+}
+
+/** 通知写入一律吞异常：通知失败绝不能回滚订单 / 售后的主流程 */
+function notifySafe(to, payload) {
+  try {
+    return notifications.pushNotification(to, payload);
+  } catch (error) {
+    return null;
+  }
+}
+
+function notifyOrderCreated(order) {
+  try {
+    const itemsCount =
+      Number(order.itemsCount) ||
+      (Array.isArray(order.items) ? order.items.reduce((sum, item) => sum + (Number(item && item.qty) || 0), 0) : 0);
+    notifySafe(order.userId, {
+      type: 'order-created',
+      title: '订单已支付，等待商家发货',
+      body: '订单 ' + order.id + ' 已支付 ' + formatCents(order.totalCents) + '，等待商家发货（演示环境不接入真实支付）',
+      orderId: order.id,
+    });
+    notifySafe(notifications.ROLE_FACTORY_TARGET, {
+      type: 'order-created',
+      title: '新订单待发货',
+      body: '新订单待发货：订单号 ' + order.id + '，金额 ' + formatCents(order.totalCents) + '，共 ' + itemsCount + ' 件',
+      orderId: order.id,
+    });
+  } catch (error) {
+    /* 旁路：忽略 */
+  }
+}
+
+function notificationInbox(user) {
+  const targets = notifications.notificationTargetsFor(user);
+  const list = notifications.notificationsForTargets(targets);
+  return {
+    notifications: list,
+    unreadCount: list.filter((item) => !item.read).length,
+    total: list.length,
+    targets,
+  };
+}
+
+/** 工厂视角订单摘要：不暴露 userId / 原始手机号 / passwordHash；电话全部掩码，地址保留用于发货演示 */
+function sanitizeOrderForFactory(order, ownerUserId, orderKey, user, now = nowTs()) {
+  const base = afterSale.withAfterSaleDefaults(order);
+  const f = base.fulfillment;
+  const summary = afterSale.orderAfterSaleSummary(base, now);
+  const active = afterSale.activeAfterSale(base);
+  const owner = user || null;
+  const receiver = order.receiver && typeof order.receiver === 'object' ? order.receiver : {};
+  const maskedReceiverPhone = maskPhone(receiver.phone || '');
+  const items = (Array.isArray(order.items) ? order.items : []).map((item) => ({
+    productId: String(item.productId || ''),
+    specId: String(item.specId || ''),
+    title: String(item.title || ''),
+    specLabel: String(item.specLabel || ''),
+    emoji: item.emoji || '🛍️',
+    qty: Number(item.qty) || 0,
+    priceCents: Number(item.priceCents) || 0,
+    lineTotalCents: item.lineTotalCents !== undefined ? Number(item.lineTotalCents) || 0 : (Number(item.priceCents) || 0) * (Number(item.qty) || 0),
+  }));
+  const itemsCount = Number(order.itemsCount) || items.reduce((sum, item) => sum + item.qty, 0);
+  const maskedOwnerPhone = owner ? maskPhone(owner.phone || '') : '';
+  return {
+    id: String(order.id || ''),
+    orderKey,
+    status: order.status,
+    statusLabel: order.statusLabel || ORDER_STATUS_LABEL[order.status] || String(order.status || ''),
+    shopName: order.shopName || '',
+    shopCount: Number(order.shopCount) || 1,
+    items,
+    itemsCount,
+    totalCents: Number(order.totalCents) || 0,
+    discountCents: Number(order.discountCents) || 0,
+    deliveryText: order.deliveryText || '',
+    buyer: {
+      nickname: (owner && owner.nickname) || '（未设置昵称）',
+      phoneMasked: maskedOwnerPhone,
+      role: owner && owner.role === 'factory' ? 'factory' : 'shopper',
+    },
+    receiver: {
+      name: String(receiver.name || ''),
+      phone: maskedReceiverPhone,
+      phoneMasked: maskedReceiverPhone,
+      address: String(receiver.address || ''),
+    },
+    createdAt: Number(order.createdAt) || 0,
+    paidAt: Number(order.paidAt) || 0,
+    updatedAt: Number(order.updatedAt) || 0,
+    shippedAt: f.shippedAt || Number(order.shippedAt) || 0,
+    receivedAt: Number(order.receivedAt) || 0,
+    refundedAt: Number(order.refundedAt) || 0,
+    canceledAt: Number(order.canceledAt) || 0,
+    fulfillment: f,
+    productionReady: f.productionReady === true,
+    readyAt: f.readyAt,
+    readyBatchId: f.readyBatchId,
+    carrier: f.carrier,
+    trackingNo: f.trackingNo,
+    afterSales: base.afterSales,
+    activeAfterSale: active
+      ? { id: active.id, status: active.status, type: active.type, statusLabel: afterSale.AFTER_SALE_STATUS[active.status] || active.status }
+      : null,
+    afterSaleBadge: summary.badge,
+    // 激励纠偏 §1.1 / §1.2：申请次数（生命周期累计）、SLA 倒计时 / 超时状态、是否平台自动处理
+    afterSaleUsage: { used: summary.usedCount, max: summary.maxApplies, remaining: summary.remainingCount, limitReached: summary.applyLimitReached },
+    afterSaleUsedCount: summary.usedCount,
+    afterSaleMaxApplies: summary.maxApplies,
+    afterSaleRemainingCount: summary.remainingCount,
+    afterSaleLimitReached: summary.applyLimitReached,
+    latestAuto: summary.latestAuto,
+    sla: summary.sla,
+    timeline: afterSale.orderTimeline(base),
+    source: order.source && typeof order.source === 'object' ? { type: order.source.type || '', planName: order.source.planName || '' } : null,
+  };
+}
+
+/** R5(3)：成交事件回滚审计存储（原事件从 sxg:events:deal 移除，审计留痕于此，榜单只读 active 事件） */
+const DEAL_ROLLBACK_STORAGE_KEY = 'sxg:events:deal:rollbacks';
+
+function isDealRolledBackRecord(record) {
+  return Boolean(record) && (record.dealEventsRolledBack === true || (record.stockRestoreInfo && record.stockRestoreInfo.dealEventsRolledBack === true));
+}
+function isSalesRolledBackRecord(record) {
+  return Boolean(record) && (record.salesRolledBack === true || (record.stockRestoreInfo && record.stockRestoreInfo.salesRolledBack === true));
+}
+
+/**
+ * R5(3) 成交事件冲销：按 orderId 从 sxg:events:deal 移除该订单相关成交事件（整单全额退款口径，含多行多事件），
+ * 并在 sxg:events:deal:rollbacks 追加审计（removedEvents 明细 / removedQty / afterSaleId / at）。
+ * 幂等由调用方 guard（dealEventsRolledBack / stockRestored）保证；此处重复调用时 targets 为空 → 不写审计。
+ */
+function rollbackDealEventsForOrder(order, afterSaleId, now) {
+  try {
+    const raw = readEvents(STORAGE_KEYS.dealEvents);
+    const all = Array.isArray(raw) ? raw : [];
+    const orderId = String(order && order.id ? order.id : '');
+    if (!orderId) return { ok: true, rolledBack: false, removed: 0, removedQty: 0, removedEvents: [], auditId: '', reason: 'order-id-missing' };
+    const ownerId = String(order && order.userId ? order.userId : '');
+    // 订单号仅在单账号内唯一：新成交事件带 ownerUserId，回滚只匹配本单属主（旧事件无 ownerUserId 时退化为仅按 orderId）
+    const belongsToOrder = (event) => Boolean(event) && event.orderId === orderId && (!event.ownerUserId || !ownerId || String(event.ownerUserId) === ownerId);
+    const targets = all.filter((event) => belongsToOrder(event) && event.rolledBack !== true);
+    if (!targets.length) return { ok: true, rolledBack: false, removed: 0, removedQty: 0, removedEvents: [], auditId: '', reason: 'no-active-deal-events' };
+    const remaining = all.filter((event) => !belongsToOrder(event));
+    local.set(STORAGE_KEYS.dealEvents, remaining);
+    const auditList = readEvents(DEAL_ROLLBACK_STORAGE_KEY);
+    const removedEvents = targets.map((event) => ({
+      id: String(event.id || ''),
+      productId: String(event.productId || ''),
+      qty: Math.max(0, Math.trunc(Number(event.qty) || 0)),
+      unitPriceCents: Number(event.unitPriceCents) || 0,
+      at: Number(event.at) || 0,
+    }));
+    const entry = {
+      id: 'drb-' + now + '-' + (auditList.length + 1),
+      kind: 'deal-events-rollback',
+      orderId,
+      ownerUserId: ownerId,
+      afterSaleId: String(afterSaleId || ''),
+      at: now,
+      reason: 'refund-completed-full-order',
+      removedCount: removedEvents.length,
+      removedQty: removedEvents.reduce((sum, item) => sum + item.qty, 0),
+      removedEvents,
+    };
+    local.set(DEAL_ROLLBACK_STORAGE_KEY, [...auditList, entry].slice(-500));
+    return { ok: true, rolledBack: true, removed: entry.removedCount, removedQty: entry.removedQty, removedEvents, auditId: entry.id, reason: 'rolled-back' };
+  } catch (error) {
+    return { ok: false, rolledBack: false, removed: 0, removedQty: 0, removedEvents: [], auditId: '', error: String((error && error.message) || error) };
+  }
+}
+
+/**
+ * R5(3) 商品销量回滚：仅对创建时已计入销量（order.salesCounted===true）的订单扣减；
+ * product.soldCount 与 sales 同步向下、最低 0（旧商品无 soldCount → 以 sales 为基线回落）；整单全额退款按行数量聚合。
+ * 旧订单（未计入销量）不做无依据扣减，返回 skipped 原因并同样置 salesRolledBack guard。
+ */
+function rollbackProductSalesForOrder(order, now) {
+  if (!order || order.salesCounted !== true) {
+    return { ok: true, rolledBack: false, skipped: true, reason: 'order-not-sales-counted', items: [], skippedItems: [], at: now };
+  }
+  const products = local.get(STORAGE_KEYS.products, []);
+  if (!Array.isArray(products)) return { ok: false, error: '商品销量数据不可用' };
+  const qtyByProduct = new Map();
+  for (const item of Array.isArray(order.items) ? order.items : []) {
+    const productId = item && item.productId ? String(item.productId) : '';
+    const qty = Math.max(0, Math.trunc(Number(item && item.qty) || 0));
+    if (!productId || !qty) continue;
+    qtyByProduct.set(productId, (qtyByProduct.get(productId) || 0) + qty);
+  }
+  const next = products.slice();
+  const items = [];
+  const skippedItems = [];
+  for (const [productId, qty] of qtyByProduct.entries()) {
+    const idx = next.findIndex((product) => product && product.id === productId);
+    if (idx < 0) {
+      skippedItems.push({ productId, qty, reason: 'product-not-found' });
+      continue;
+    }
+    const product = next[idx];
+    const salesBefore = Math.max(0, Math.trunc(Number(product.sales) || 0));
+    const soldBefore = Number.isFinite(Number(product.soldCount)) ? Math.max(0, Math.trunc(Number(product.soldCount))) : salesBefore;
+    const salesAfter = Math.max(0, salesBefore - qty);
+    const soldAfter = Math.max(0, soldBefore - qty);
+    next[idx] = { ...product, sales: salesAfter, soldCount: soldAfter };
+    items.push({
+      productId,
+      qty,
+      salesBefore,
+      salesAfter,
+      soldBefore,
+      soldAfter,
+      clamped: salesBefore < qty || soldBefore < qty,
+      salesDerivedSynced: salesAfter === soldAfter,
+    });
+  }
+  if (items.length) local.set(STORAGE_KEYS.products, next);
+  return { ok: true, rolledBack: items.length > 0, skipped: false, items, skippedItems, at: now };
+}
+
+/**
+ * 下单成功路径：商品销量计入（createOrder / createOrderFromPlan 共用）。
+ * 新字段 soldCount（可追踪净售出，旧商品缺省以 sales 为基线）+ sales（展示/兜底榜派生）同步 +qty；
+ * 对应订单写入 salesCounted:true 作为退款回滚依据（旧订单无该标记 → 退款时不无依据扣减）。
+ */
+function applyProductSalesDelta(items, direction, now = nowTs()) {
+  try {
+    const products = local.get(STORAGE_KEYS.products, []);
+    if (!Array.isArray(products) || !products.length) return { ok: true, items: [], skipped: [] };
+    const qtyByProduct = new Map();
+    for (const item of Array.isArray(items) ? items : []) {
+      const productId = item && item.productId ? String(item.productId) : '';
+      const qty = Math.max(0, Math.trunc(Number(item && item.qty) || 0));
+      if (!productId || !qty) continue;
+      qtyByProduct.set(productId, (qtyByProduct.get(productId) || 0) + qty);
+    }
+    const next = products.slice();
+    const changed = [];
+    const skipped = [];
+    for (const [productId, qty] of qtyByProduct.entries()) {
+      const idx = next.findIndex((product) => product && product.id === productId);
+      if (idx < 0) {
+        skipped.push({ productId, qty, reason: 'product-not-found' });
+        continue;
+      }
+      const product = next[idx];
+      const salesBefore = Math.max(0, Math.trunc(Number(product.sales) || 0));
+      const soldBefore = Number.isFinite(Number(product.soldCount)) ? Math.max(0, Math.trunc(Number(product.soldCount))) : salesBefore;
+      const delta = qty * (direction < 0 ? -1 : 1);
+      const salesAfter = Math.max(0, salesBefore + delta);
+      const soldAfter = Math.max(0, soldBefore + delta);
+      next[idx] = { ...product, sales: salesAfter, soldCount: soldAfter };
+      changed.push({ productId, qty, salesBefore, salesAfter, soldBefore, soldAfter });
+    }
+    if (changed.length) local.set(STORAGE_KEYS.products, next);
+    return { ok: true, items: changed, skipped, at: now };
+  } catch (error) {
+    return { ok: false, items: [], skipped: [], error: String((error && error.message) || error) };
+  }
+}
+
+/**
+ * 退款完成副作用（R5 / B3 / 激励纠偏 v2 统一入口；手动同意、确认收货退款、SLA 自动退款、旧记录修复都经这里）
+ *   ① 库存：商品总库存 + 原销售批次 soldQty/sellable/remaining/listing（stockRestored guard）
+ *      - 新订单：按 batchAllocations 精确回补；
+ *      - 旧订单仅有 batchIds：单批精确；多批按 batchIds 顺序 + 同规格 FIFO 可用批次近似，标 restoreApprox:true；
+ *      - 不可靠 / 无法匹配：标 stockRestoreNeedsManual:true + manualReasons（不静默猜错）。
+ *   ② 成交事件：从 sxg:events:deal 移除该订单事件，审计入 sxg:events:deal:rollbacks（dealEventsRolledBack guard）
+ *   ③ 商品销量：sales / soldCount 按整单数量回滚（仅 salesCounted 订单，floor 0，salesRolledBack guard）
+ * 旧 v2 已退款记录（stockRestored:true 但无 R5 标记）再次经扫描进入时：只补做 ②③ 与审计，绝不二次回补 ①。
+ */
+function restoreStockOnce(order, afterSaleId, now) {
+  const list = afterSale.afterSalesOf(order);
+  const index = list.findIndex((item) => item.id === afterSaleId);
+  if (index < 0) return { ok: false, error: fail(ERROR_CODES.AFTER_SALE_NOT_FOUND, '售后单不存在', { field: 'afterSaleId' }) };
+  const record = list[index];
+  const stockAlready = record.stockRestored === true;
+  const dealAlready = isDealRolledBackRecord(record);
+  const salesAlready = isSalesRolledBackRecord(record);
+  if (stockAlready && dealAlready && salesAlready) {
+    return { ok: true, order, afterSale: record, restored: false, alreadyRestored: true, sideEffectsRolledBack: false, items: [], batches: [], skipped: [], skippedBatches: [], restoreApprox: record.restoreApprox === true, stockRestoreNeedsManual: record.stockRestoreNeedsManual === true };
+  }
+  const products = local.get(STORAGE_KEYS.products, []);
+  if (!Array.isArray(products)) {
+    return { ok: false, error: fail(ERROR_CODES.NOT_FOUND, '商品库存数据不可用，暂不能完成退款') };
+  }
+
+  let restored = [];
+  let skipped = [];
+  let restoredBatches = [];
+  let skippedBatches = [];
+  let allocationsApproximated = false;
+  let restoreApprox = stockAlready ? record.restoreApprox === true : false;
+  let stockRestoreNeedsManual = stockAlready ? record.stockRestoreNeedsManual === true : false;
+  let manualReasons = stockAlready && record.stockRestoreInfo && Array.isArray(record.stockRestoreInfo.manualReasons) ? record.stockRestoreInfo.manualReasons.slice() : [];
+  let batchRestoreStatus = stockAlready && record.stockRestoreInfo && record.stockRestoreInfo.batchRestoreStatus ? record.stockRestoreInfo.batchRestoreStatus : 'already-restored';
+
+  if (!stockAlready) {
+    // ①a 批次库存（sxg:factory:batches 完工批次 + sxg:sale:batches 种子在售批次）
+    const batchStores = [
+      { key: STORAGE_KEYS.factoryBatches, source: 'factory' },
+      { key: STORAGE_KEYS.saleBatches, source: 'sale' },
+    ].map((store) => {
+      const raw = local.get(store.key, []);
+      const arr = Array.isArray(raw) ? raw.slice() : [];
+      const map = new Map();
+      for (const batch of arr) if (batch && batch.batchId) map.set(String(batch.batchId), { batch, source: store.source });
+      return { ...store, list: arr, index: map };
+    });
+    const batchIndex = new Map();
+    for (const store of batchStores) for (const [batchId, entry] of store.index.entries()) batchIndex.set(batchId, entry);
+    const batchPlan = new Map(); // `${source}|${batchId}` -> { source, batchId, qty, requestedQty, approximated, basis }
+    const remainingSold = new Map();
+    const capOf = (batchId) => {
+      if (!remainingSold.has(batchId)) {
+        const found = batchIndex.get(batchId);
+        remainingSold.set(batchId, found ? Math.max(0, Math.trunc(Number(found.batch.soldQty) || 0)) : 0);
+      }
+      return remainingSold.get(batchId);
+    };
+    const addManual = (reason) => {
+      stockRestoreNeedsManual = true;
+      if (reason && !manualReasons.includes(reason)) manualReasons.push(reason);
+    };
+    let expectedBatchQty = 0;
+    let plannedBatchQty = 0;
+    const planBatch = (found, qty, approximated, basis) => {
+      const amount = Math.max(0, Math.trunc(Number(qty) || 0));
+      if (!found || amount <= 0) return;
+      const batchId = String(found.batch.batchId);
+      const key = found.source + '|' + batchId;
+      const prev = batchPlan.get(key) || { source: found.source, batchId, qty: 0, requestedQty: 0, approximated: false, basis: basis || (approximated ? 'approx' : 'exact') };
+      prev.qty += amount;
+      prev.requestedQty += amount;
+      prev.approximated = prev.approximated || approximated === true;
+      if (approximated) { prev.basis = basis || 'approx'; allocationsApproximated = true; restoreApprox = true; } else if (!prev.basis || prev.basis === 'exact') prev.basis = basis || 'exact';
+      batchPlan.set(key, prev);
+      plannedBatchQty += amount;
+    };
+    for (const item of Array.isArray(order.items) ? order.items : []) {
+      if (!item || typeof item !== 'object') continue;
+      const qty = Math.max(0, Math.trunc(Number(item.qty) || 0));
+      if (!qty) continue;
+      const hasAlloc = Array.isArray(item.batchAllocations) && item.batchAllocations.length > 0;
+      const legacyIds = Array.isArray(item.batchIds) ? item.batchIds.map(String).filter(Boolean) : item.batchId ? [String(item.batchId)] : [];
+      if (hasAlloc) {
+        // 新订单：按 batchAllocations 精确回补；分配总和与行数量不符 / 批次缺失 → 人工核对标记
+        expectedBatchQty += qty;
+        let allocSum = 0;
+        for (const entry of item.batchAllocations) {
+          const batchId = entry && entry.batchId ? String(entry.batchId) : '';
+          const q = Math.max(0, Math.trunc(Number(entry && entry.qty) || 0));
+          allocSum += q;
+          if (!batchId || q <= 0) continue;
+          const found = batchIndex.get(batchId);
+          if (!found) { addManual('allocation-batch-not-found:' + batchId); continue; }
+          const take = Math.min(q, capOf(batchId));
+          if (take <= 0) { addManual('allocation-batch-no-soldQty:' + batchId); continue; }
+          if (take < q) addManual('allocation-batch-soldQty-insufficient:' + batchId);
+          remainingSold.set(batchId, capOf(batchId) - take);
+          planBatch(found, take, false, 'exact-allocation');
+        }
+        if (allocSum !== qty) addManual('allocation-qty-mismatch:' + String(item.productId || '') + ':expected=' + qty + ':allocated=' + allocSum);
+      } else if (legacyIds.length === 1) {
+        expectedBatchQty += qty;
+        const found = batchIndex.get(legacyIds[0]);
+        if (!found) { addManual('legacy-batch-not-found:' + legacyIds[0]); continue; }
+        const take = Math.min(qty, capOf(legacyIds[0]));
+        if (take < qty) addManual('legacy-batch-soldQty-insufficient:' + legacyIds[0]);
+        if (take > 0) {
+          remainingSold.set(legacyIds[0], capOf(legacyIds[0]) - take);
+          planBatch(found, take, false, 'legacy-single-batch');
+        }
+      } else if (legacyIds.length > 1) {
+        // 旧多批订单（无 batchAllocations）：batchIds 原 FIFO 顺序 + 当前 soldQty 上限 → 剩余用同商品同规格可用批次 FIFO 近似
+        expectedBatchQty += qty;
+        restoreApprox = true;
+        allocationsApproximated = true;
+        let left = qty;
+        for (const batchId of legacyIds) {
+          if (left <= 0) break;
+          const found = batchIndex.get(batchId);
+          if (!found) { addManual('legacy-batch-not-found:' + batchId); continue; }
+          const take = Math.min(left, capOf(batchId));
+          if (take > 0) {
+            remainingSold.set(batchId, capOf(batchId) - take);
+            planBatch(found, take, true, 'legacy-batchIds-fifo-approx');
+            left -= take;
+          }
+        }
+        if (left > 0) {
+          const specCandidates = [];
+          for (const found of batchIndex.values()) {
+            const batch = found.batch;
+            if (!batch || String(batch.productId || '') !== String(item.productId || '') || String(batch.specId || '') !== String(item.specId || '')) continue;
+            if (capOf(String(batch.batchId)) <= 0) continue;
+            specCandidates.push(found);
+          }
+          specCandidates.sort((a, b) =>
+            (Number(a.batch.completedAt || a.batch.createdAt) || 0) - (Number(b.batch.completedAt || b.batch.createdAt) || 0)
+            || String(a.batch.batchId).localeCompare(String(b.batch.batchId)));
+          for (const found of specCandidates) {
+            if (left <= 0) break;
+            const batchId = String(found.batch.batchId);
+            const take = Math.min(left, capOf(batchId));
+            if (take <= 0) continue;
+            remainingSold.set(batchId, capOf(batchId) - take);
+            planBatch(found, take, true, 'legacy-spec-fifo-fallback-approx');
+            left -= take;
+          }
+        }
+        if (left > 0) addManual('legacy-batch-qty-unmatched:' + String(item.productId || '') + ':' + String(item.specId || '') + ':remaining=' + left);
+      } else {
+        // 无任何批次引用（早于批次销售的旧订单）：若该商品规格当前有批次记录，不能可靠归因 → 标人工核对，不猜批次
+        const hasBatchRecordsForSpec = Array.from(batchIndex.values()).some((found) =>
+          found.batch && String(found.batch.productId || '') === String(item.productId || '') && String(found.batch.specId || '') === String(item.specId || ''));
+        if (hasBatchRecordsForSpec) addManual('missing-batch-reference-with-active-batches:' + String(item.productId || '') + ':' + String(item.specId || ''));
+      }
+    }
+    let restoredBatchQty = 0;
+    for (const plan of batchPlan.values()) {
+      const store = batchStores.find((item) => item.source === plan.source);
+      if (!store) continue;
+      const idx = store.list.findIndex((batch) => batch && String(batch.batchId) === plan.batchId);
+      if (idx < 0) {
+        skippedBatches.push({ source: plan.source, batchId: plan.batchId, qty: plan.qty, reason: 'batch-not-found' });
+        addManual('batch-not-found-on-write:' + plan.batchId);
+        continue;
+      }
+      const batch = store.list[idx];
+      const soldBefore = Math.max(0, Math.trunc(Number(batch.soldQty) || 0));
+      const restoreQty = Math.min(soldBefore, plan.qty);
+      if (restoreQty <= 0) {
+        skippedBatches.push({ source: plan.source, batchId: plan.batchId, qty: plan.qty, reason: 'soldQty-zero' });
+        addManual('batch-soldQty-zero:' + plan.batchId);
+        continue;
+      }
+      if (restoreQty < plan.qty) addManual('batch-restore-shortfall:' + plan.batchId);
+      const soldAfter = soldBefore - restoreQty;
+      const derivedBefore = deriveBatchListing(batch, now);
+      const wasSoldOut = derivedBefore.listing === LISTING_STATUS.soldOut;
+      const revive = wasSoldOut && soldAfter < derivedBefore.sellableQty;
+      // 售罄在既有派生中是终态：退款回补后先用 on-sale 作为候选，让 withBatchListing 重新校验货号/证明有效期与剩余量
+      const candidate = { ...batch, soldQty: soldAfter, ...(revive ? { listing: LISTING_STATUS.onSale } : {}), updatedAt: now };
+      const updatedBatch = withBatchListing(candidate, now);
+      store.list[idx] = updatedBatch;
+      restoredBatchQty += restoreQty;
+      restoredBatches.push({
+        source: plan.source,
+        batchId: plan.batchId,
+        qty: restoreQty,
+        requestedQty: plan.qty,
+        approximated: plan.approximated,
+        restoreApprox: plan.approximated === true,
+        basis: plan.basis,
+        soldBefore,
+        soldAfter,
+        sellableQty: updatedBatch.sellableQty,
+        remainingBefore: Math.max(0, derivedBefore.sellableQty - soldBefore),
+        remainingAfter: Math.max(0, (Number(updatedBatch.sellableQty) || 0) - soldAfter),
+        listingBefore: derivedBefore.listing,
+        listingAfter: updatedBatch.listing,
+        revived: revive && updatedBatch.listing === LISTING_STATUS.onSale,
+      });
+    }
+    const touchedSources = new Set(restoredBatches.map((item) => item.source));
+    for (const store of batchStores) if (touchedSources.has(store.source)) local.set(store.key, store.list);
+    if (expectedBatchQty > 0 && restoredBatchQty < expectedBatchQty) addManual('batch-restore-shortfall:expected=' + expectedBatchQty + ':restored=' + restoredBatchQty);
+
+    // ①b 商品总库存（sxg:products）：按 productId 聚合；不存在的商品跳过并记录
+    const qtyByProduct = new Map();
+    for (const item of Array.isArray(order.items) ? order.items : []) {
+      const productId = item && item.productId ? String(item.productId) : '';
+      const qty = Math.max(0, Math.trunc(Number(item && item.qty) || 0));
+      if (!productId || !qty) continue;
+      qtyByProduct.set(productId, (qtyByProduct.get(productId) || 0) + qty);
+    }
+    const next = products.slice();
+    for (const [productId, qty] of qtyByProduct.entries()) {
+      const productIndex = next.findIndex((product) => product && product.id === productId);
+      if (productIndex < 0) {
+        skipped.push({ productId, qty, reason: 'product-not-found' });
+        continue;
+      }
+      const before = Math.max(0, Number(next[productIndex].stock) || 0);
+      const after = before + qty;
+      next[productIndex] = { ...next[productIndex], stock: after };
+      restored.push({ productId, qty, stockBefore: before, stockAfter: after });
+    }
+    if (restored.length) local.set(STORAGE_KEYS.products, next);
+    batchRestoreStatus = stockRestoreNeedsManual
+      ? 'manual'
+      : restoreApprox || allocationsApproximated
+        ? 'approx'
+        : expectedBatchQty > 0
+          ? 'exact'
+          : 'not-applicable-legacy';
+  }
+
+  // ② 成交事件回滚（旧字段兼容：dealEventsRolledBack / stockRestoreInfo.dealEventsRolledBack）
+  let dealRollback;
+  if (!dealAlready) {
+    const dr = rollbackDealEventsForOrder(order, afterSaleId, now);
+    if (!dr.ok) return { ok: false, error: fail(ERROR_CODES.NOT_FOUND, '成交事件数据不可用，暂不能完成退款：' + (dr.error || '未知错误')) };
+    dealRollback = dr;
+  } else {
+    dealRollback = { ok: true, rolledBack: false, removed: 0, removedQty: 0, removedEvents: [], auditId: '', skipped: true, reason: 'already-rolled-back' };
+  }
+  // ③ 商品销量回滚（旧字段兼容：salesRolledBack / stockRestoreInfo.salesRolledBack）
+  let salesRollback;
+  if (!salesAlready) {
+    const sr = rollbackProductSalesForOrder(order, now);
+    if (!sr.ok) return { ok: false, error: fail(ERROR_CODES.NOT_FOUND, '商品销量数据不可用，暂不能完成退款：' + (sr.error || '未知错误')) };
+    salesRollback = sr;
+  } else {
+    salesRollback = { ok: true, rolledBack: false, skipped: true, reason: 'already-rolled-back', items: [], skippedItems: [] };
+  }
+
+  const previousInfo = record.stockRestoreInfo && typeof record.stockRestoreInfo === 'object' ? record.stockRestoreInfo : {};
+  const finalRestoreApprox = stockAlready ? previousInfo.restoreApprox === true || record.restoreApprox === true : restoreApprox;
+  const finalNeedsManual = stockAlready ? previousInfo.stockRestoreNeedsManual === true || record.stockRestoreNeedsManual === true : stockRestoreNeedsManual;
+  const updatedRecord = {
+    ...record,
+    stockRestored: true,
+    stockRestoredAt: record.stockRestoredAt || now,
+    dealEventsRolledBack: true,
+    salesRolledBack: true,
+    restoreApprox: finalRestoreApprox,
+    stockRestoreNeedsManual: finalNeedsManual,
+    stockRestoreInfo: {
+      ...previousInfo,
+      at: previousInfo.at || now,
+      restored: stockAlready ? previousInfo.restored || [] : restored,
+      skipped: stockAlready ? previousInfo.skipped || [] : skipped,
+      batches: stockAlready ? previousInfo.batches || [] : restoredBatches,
+      skippedBatches: stockAlready ? previousInfo.skippedBatches || [] : skippedBatches,
+      approximated: stockAlready ? Boolean(previousInfo.approximated) : allocationsApproximated || restoreApprox,
+      restoreApprox: finalRestoreApprox,
+      stockRestoreNeedsManual: finalNeedsManual,
+      manualReasons: stockAlready ? previousInfo.manualReasons || [] : manualReasons,
+      batchRestoreStatus: stockAlready ? previousInfo.batchRestoreStatus || batchRestoreStatus : batchRestoreStatus,
+      dealEventsRolledBack: true,
+      salesRolledBack: true,
+      dealRollback: dealAlready
+        ? previousInfo.dealRollback || { ok: true, rolledBack: false, removed: 0, removedQty: 0, removedEvents: [], auditId: '', skipped: true, reason: 'already-rolled-back' }
+        : { rolledBack: dealRollback.rolledBack === true, removed: dealRollback.removed, removedQty: dealRollback.removedQty, removedEvents: dealRollback.removedEvents, auditId: dealRollback.auditId, reason: dealRollback.reason },
+      salesRollback: salesAlready
+        ? previousInfo.salesRollback || { ok: true, rolledBack: false, skipped: true, reason: 'already-rolled-back', items: [], skippedItems: [] }
+        : salesRollback,
+      sideEffectsAt: now,
+      dealAuditKey: DEAL_ROLLBACK_STORAGE_KEY,
+    },
+  };
+  const nextList = list.slice();
+  nextList[index] = updatedRecord;
+  return {
+    ok: true,
+    order: { ...order, afterSales: nextList, updatedAt: now },
+    afterSale: updatedRecord,
+    restored: stockAlready ? false : restored.length > 0 || restoredBatches.length > 0,
+    alreadyRestored: stockAlready,
+    sideEffectsRolledBack: !dealAlready || !salesAlready,
+    items: stockAlready ? [] : restored,
+    batches: stockAlready ? [] : restoredBatches,
+    skipped: stockAlready ? [] : skipped,
+    skippedBatches: stockAlready ? [] : skippedBatches,
+    restoreApprox: finalRestoreApprox,
+    stockRestoreNeedsManual: finalNeedsManual,
+    dealEventsRolledBack: true,
+    salesRolledBack: true,
+    dealRollback,
+    salesRollback,
+  };
+}
+
+/* -------- 激励纠偏 §1.2：商家服务分存储 / 负面事件 / 提醒（sxg:merchant:reputation） -------- */
+
+function maskBuyerRef(buyerUserId) {
+  const raw = String(buyerUserId || '');
+  const match = /^u-(\d{11})$/.exec(raw);
+  if (match) return 'u-' + maskPhone(match[1]);
+  return raw ? '买家-' + raw.length + '***' : '';
+}
+
+function readReputationState() {
+  let raw = null;
+  try {
+    raw = local.get(reputation.REPUTATION_STORAGE_KEY, null);
+  } catch (error) {
+    raw = null;
+  }
+  return reputation.normalizeReputationState(raw, nowTs());
+}
+
+function writeReputationState(state) {
+  try {
+    return local.set(reputation.REPUTATION_STORAGE_KEY, state);
+  } catch (error) {
+    return false;
+  }
+}
+
+/** 对工厂 / 审计只读暴露：不含原始 buyerUserId（buyerRef 掩码）；扣分档 newBuyerIds 亦脱敏为 buyerRefs */
+function publicReputationPayload(stateInput) {
+  const state = reputation.normalizeReputationState(stateInput, nowTs());
+  const standing = reputation.serviceStanding(state);
+  const pending = reputation.pendingWarningsOf(state);
+  return {
+    ...standing,
+    pendingWarning: pending.length ? pending[pending.length - 1] : null,
+    pendingWarnings: pending,
+    deductions: state.deductions.map((item) => ({
+      id: item.id,
+      tier: item.tier,
+      at: item.at,
+      points: item.points,
+      distinctBuyers: item.distinctBuyers,
+      buyerRefs: (Array.isArray(item.newBuyerIds) ? item.newBuyerIds : []).map(maskBuyerRef),
+      scoreBefore: item.scoreBefore,
+      scoreAfter: item.scoreAfter,
+      reason: item.reason,
+    })),
+    warnings: state.warnings.map((item) => ({ ...item })),
+    adverseEvents: state.adverseEvents.map(({ buyerUserId, ...rest }) => ({ ...rest, buyerRef: maskBuyerRef(buyerUserId) })),
+    adverseTypeLabels: reputation.ADVERSE_TYPE_LABELS,
+    auditEventCount: state.adverseEvents.length,
+    policy: {
+      ...reputation.REPUTATION_POLICY,
+      slaHours: afterSale.AFTER_SALE_SLA_HOURS,
+      sla: afterSale.AFTER_SALE_SLA_HOURS,
+    },
+    updatedAt: state.updatedAt,
+  };
+}
+
+/**
+ * 记录商家负面事件（幂等；不同买家去重计分；每满 3 位不同买家扣 10 分并生成弹窗提醒 + 角色通知 + 买家反馈）
+ * @returns reputation.recordAdverse 的结果；失败返回 {changed:false}
+ */
+function recordMerchantAdverseInternal(event = {}) {
+  try {
+    const at = Number(event.at) || nowTs();
+    const state = readReputationState();
+    const result = reputation.recordAdverse(state, { ...event, at }, at);
+    if (!result.changed) return result;
+    writeReputationState(result.state);
+    if (result.deduction && result.warning) {
+      const warning = result.warning;
+      notifySafe(notifications.ROLE_FACTORY_TARGET, {
+        type: 'merchant-reputation-warning',
+        title: '商家服务分已降低',
+        body: warning.message,
+        orderId: result.event.orderId || '',
+        afterSaleId: result.event.afterSaleId || '',
+      });
+      // 给进入新阈值档位的每位不同买家一条平台反馈（同一买家只在其计入档位时收到一次）
+      for (const buyerId of result.newBuyers || []) {
+        const firstEvent = result.state.adverseEvents.find((item) => item.buyerUserId === buyerId) || result.event;
+        notifySafe(buyerId, {
+          type: 'merchant-service-feedback',
+          title: '平台服务保障反馈',
+          body: '您反馈的商家售后拒绝/超时问题已计入商家服务分（当前 ' + result.state.serviceScore + ' 分）。平台已提醒商家规范操作，感谢您的监督。',
+          orderId: firstEvent.orderId || '',
+          afterSaleId: firstEvent.afterSaleId || '',
+        });
+      }
+    }
+    return result;
+  } catch (error) {
+    return { changed: false, duplicate: false, error: String((error && error.message) || error) };
+  }
+}
+
+/**
+ * 激励纠偏 §1.2：SLA 扫描（同步内部实现，now / sla 可注入）
+ *  ① 发货超时：paid 超过 48h 未发货 → 每单记一次商家延迟 adverse + 通知买家 / 工厂；
+ *  ② 待处理超 24h → 自动同意（仅退款直接退款并回补库存；退货退款 → approved 等买家寄回）+ adverse + 通知双方；
+ *  ③ 待确认退货超 48h → 自动确认收货并退款（库存回补一次）+ adverse + 通知双方。
+ * 幂等：状态机拒绝重复处理；adverse 按事件 key 去重；库存由 stockRestored 闸门防重；重复扫描不重复通知 / 扣分。
+ */
+function runAfterSaleSlaScanInternal(nowInput, options = {}) {
+  const now = Number.isFinite(Number(nowInput)) && Number(nowInput) > 0 ? Number(nowInput) : nowTs();
+  const policy = afterSale.resolveSlaPolicy(options && options.sla);
+  const pendingHours = Math.round(policy.PENDING_AUTO_APPROVE_MS / 3600000);
+  const returnHours = Math.round(policy.RETURN_AUTO_CONFIRM_MS / 3600000);
+  const shipHours = Math.round(policy.SHIPPING_DELAY_MS / 3600000);
+  const summary = {
+    at: now,
+    policy,
+    scannedOrders: 0,
+    shippingDelayed: 0,
+    autoApprovedRefund: 0,
+    autoApprovedReturn: 0,
+    autoRefundedReturn: 0,
+    adverseRecorded: 0,
+    deductionsTriggered: 0,
+    sideEffectsSettled: 0,
+    warnings: [],
+    changes: [],
+  };
+  for (const entry of scanAllOrders()) {
+    const { ownerUserId, orders } = entry;
+    let ordersChanged = false;
+    const nextOrders = orders.slice();
+    for (let oi = 0; oi < nextOrders.length; oi += 1) {
+      const rawOrder = nextOrders[oi];
+      if (!rawOrder || typeof rawOrder !== 'object') continue;
+      let current = rawOrder;
+      let changedThis = false;
+      summary.scannedOrders += 1;
+      // ① 发货超时（仅 paid；每单一次；不阻断后续售后自动处理）
+      if (current.status === 'paid') {
+        const paidAt = Number(current.paidAt) || Number(current.createdAt) || 0;
+        const base = afterSale.withAfterSaleDefaults(current);
+        if (paidAt && now > paidAt + policy.SHIPPING_DELAY_MS && !(Number(base.fulfillment.shippingDelayAt) > 0)) {
+          const adverse = recordMerchantAdverseInternal({
+            buyerUserId: ownerUserId,
+            type: reputation.ADVERSE_TYPES.SHIPPING_DELAY,
+            orderId: current.id,
+            afterSaleId: '',
+            at: now,
+            note: '已支付超过 ' + shipHours + ' 小时未发货',
+          });
+          current = { ...base, fulfillment: { ...base.fulfillment, shippingDelayAt: now }, updatedAt: now };
+          changedThis = true;
+          summary.shippingDelayed += 1;
+          if (adverse && adverse.changed) summary.adverseRecorded += 1;
+          if (adverse && adverse.deduction) {
+            summary.deductionsTriggered += 1;
+            summary.warnings.push(adverse.warning);
+          }
+          notifySafe(ownerUserId, {
+            type: 'shipping-delay',
+            title: '商家发货超时提醒',
+            body: '订单 ' + current.id + ' 已支付超过 ' + shipHours + ' 小时仍未发货，平台已记录商家延迟。您可随时申请仅退款（不受 7 天限制），若商家超过 ' + pendingHours + ' 小时未处理将自动退款。',
+            orderId: current.id,
+          });
+          notifySafe(notifications.ROLE_FACTORY_TARGET, {
+            type: 'shipping-delay',
+            title: '发货超时提醒',
+            body: '订单 ' + current.id + ' 已超过 ' + shipHours + ' 小时未发货，平台已记录商家延迟并影响服务评分，请尽快发货或处理售后。',
+            orderId: current.id,
+          });
+          summary.changes.push({ orderId: current.id, action: 'shipping-delay', adverseChanged: Boolean(adverse && adverse.changed) });
+        }
+      }
+      // ② / ③ 售后 SLA：pending > 24h 自动同意；returning > 48h 自动确认并退款
+      const ids = afterSale.afterSalesOf(current).map((item) => item.id);
+      for (const asId of ids) {
+        const live = afterSale.findAfterSale(current, asId);
+        if (!live) continue;
+        if (live.status === 'pending') {
+          const requestedAt = Number(live.requestedAt) || 0;
+          if (!requestedAt || !(now > requestedAt + policy.PENDING_AUTO_APPROVE_MS)) continue;
+          const result = afterSale.decideAfterSale(
+            current,
+            asId,
+            { approve: true, note: '商家超过 ' + pendingHours + ' 小时未处理，系统自动同意（SLA）', actor: 'system', auto: true },
+            now,
+          );
+          if (!result.ok) continue;
+          let nextOrder = result.order;
+          if (result.requiresStockRestore) {
+            const restored = restoreStockOnce(nextOrder, asId, now);
+            if (!restored.ok) continue; // 库存不可用：不改订单，留待下次扫描重试
+            nextOrder = restored.order;
+          }
+          const record = afterSale.findAfterSale(nextOrder, asId);
+          current = nextOrder;
+          changedThis = true;
+          if (result.outcome === 'refunded') {
+            summary.autoApprovedRefund += 1;
+            notifySafe(ownerUserId, {
+              type: 'after-sale-auto-approved',
+              title: '商家超时未处理，平台已自动同意退款（演示）',
+              body: '订单 ' + current.id + ' 的「仅退款」申请超过 ' + pendingHours + ' 小时未处理，系统已自动同意并完成退款 ' + formatCents(record.amountCents) + '（演示，不真实扣款）。',
+              orderId: current.id,
+              afterSaleId: asId,
+            });
+            notifySafe(notifications.ROLE_FACTORY_TARGET, {
+              type: 'after-sale-auto-approved',
+              title: '售后超时已自动同意退款',
+              body: '订单 ' + current.id + ' 的仅退款申请超过 ' + pendingHours + ' 小时未处理，平台已自动同意退款并记录商家超时，影响服务评分。',
+              orderId: current.id,
+              afterSaleId: asId,
+            });
+          } else {
+            summary.autoApprovedReturn += 1;
+            notifySafe(ownerUserId, {
+              type: 'after-sale-auto-approved',
+              title: '商家超时未处理，平台已自动同意退货退款',
+              body: '订单 ' + current.id + ' 的退货退款申请超过 ' + pendingHours + ' 小时未处理，系统已自动同意。请在订单页填写退货物流（承运商与运单号）；商家签收后超过 ' + returnHours + ' 小时未确认将自动退款。',
+              orderId: current.id,
+              afterSaleId: asId,
+            });
+            notifySafe(notifications.ROLE_FACTORY_TARGET, {
+              type: 'after-sale-auto-approved',
+              title: '售后超时已自动同意退货退款',
+              body: '订单 ' + current.id + ' 的退货退款申请超过 ' + pendingHours + ' 小时未处理，平台已自动同意退货退款并记录商家超时，影响服务评分。',
+              orderId: current.id,
+              afterSaleId: asId,
+            });
+          }
+          const adverse = recordMerchantAdverseInternal({
+            buyerUserId: ownerUserId,
+            type: reputation.ADVERSE_TYPES.AFTER_SALE_TIMEOUT,
+            orderId: current.id,
+            afterSaleId: asId,
+            at: now,
+            note: '售后待处理超过 ' + pendingHours + ' 小时未处理，系统自动' + (result.outcome === 'refunded' ? '同意退款' : '同意退货退款'),
+          });
+          if (adverse && adverse.changed) summary.adverseRecorded += 1;
+          if (adverse && adverse.deduction) {
+            summary.deductionsTriggered += 1;
+            summary.warnings.push(adverse.warning);
+          }
+          summary.changes.push({ orderId: current.id, afterSaleId: asId, action: result.outcome === 'refunded' ? 'auto-approve-refund' : 'auto-approve-return' });
+        } else if (live.status === 'returning') {
+          const returnedAt = Number(live.returnedAt) || Number(live.requestedAt) || 0;
+          if (!returnedAt || !(now > returnedAt + policy.RETURN_AUTO_CONFIRM_MS)) continue;
+          const result = afterSale.confirmReturnReceived(
+            current,
+            asId,
+            { note: '商家超过 ' + returnHours + ' 小时未确认收货，系统自动确认（SLA）', actor: 'system', auto: true },
+            now,
+          );
+          if (!result.ok) continue;
+          const restored = restoreStockOnce(result.order, asId, now);
+          if (!restored.ok) continue;
+          const nextOrder = restored.order;
+          const record = afterSale.findAfterSale(nextOrder, asId);
+          current = nextOrder;
+          changedThis = true;
+          summary.autoRefundedReturn += 1;
+          notifySafe(ownerUserId, {
+            type: 'after-sale-auto-refunded',
+            title: '商家超时未确认，平台已自动确认收货并退款（演示）',
+            body: '订单 ' + current.id + ' 的退货申请寄回后超过 ' + returnHours + ' 小时商家未确认收货，系统已自动确认并完成退款 ' + formatCents(record.amountCents) + '（演示，不真实扣款）。',
+            orderId: current.id,
+            afterSaleId: asId,
+          });
+          notifySafe(notifications.ROLE_FACTORY_TARGET, {
+            type: 'after-sale-auto-refunded',
+            title: '退货超时已自动确认退款',
+            body: '订单 ' + current.id + ' 的退货申请超过 ' + returnHours + ' 小时未确认收货，平台已自动确认并退款，记录商家超时并影响服务评分。',
+            orderId: current.id,
+            afterSaleId: asId,
+          });
+          const adverse = recordMerchantAdverseInternal({
+            buyerUserId: ownerUserId,
+            type: reputation.ADVERSE_TYPES.RETURN_CONFIRM_TIMEOUT,
+            orderId: current.id,
+            afterSaleId: asId,
+            at: now,
+            note: '买家寄回后超过 ' + returnHours + ' 小时未确认收货，系统自动确认并退款',
+          });
+          if (adverse && adverse.changed) summary.adverseRecorded += 1;
+          if (adverse && adverse.deduction) {
+            summary.deductionsTriggered += 1;
+            summary.warnings.push(adverse.warning);
+          }
+          summary.changes.push({ orderId: current.id, afterSaleId: asId, action: 'auto-confirm-return-refund' });
+        }
+      }
+      // R5(3)：旧 v2 已退款记录（stockRestored 已是 true，但缺 R5 成交事件/销量回滚标记）→ 幂等补做副作用回滚；绝不二次回补库存
+      const settledIds = afterSale.afterSalesOf(current).map((item) => item.id);
+      for (const asId of settledIds) {
+        const live = afterSale.findAfterSale(current, asId);
+        if (!live || live.status !== 'refunded' || live.stockRestored !== true) continue;
+        const dealSettled = live.dealEventsRolledBack === true || (live.stockRestoreInfo && live.stockRestoreInfo.dealEventsRolledBack === true);
+        const salesSettled = live.salesRolledBack === true || (live.stockRestoreInfo && live.stockRestoreInfo.salesRolledBack === true);
+        if (dealSettled && salesSettled) continue;
+        const settled = restoreStockOnce(current, asId, now);
+        if (!settled.ok || settled.sideEffectsRolledBack !== true) continue;
+        current = settled.order;
+        changedThis = true;
+        summary.sideEffectsSettled += 1;
+        summary.changes.push({ orderId: current.id, afterSaleId: asId, action: 'legacy-side-effects-settled' });
+      }
+      if (changedThis) {
+        nextOrders[oi] = current;
+        ordersChanged = true;
+      }
+    }
+    if (ordersChanged) writeOrders(ownerUserId, nextOrders);
+  }
+  return summary;
+}
+
+/**
+ * 激励纠偏 §1.2：公开 SLA 扫描入口（系统任务，无需登录；now / sla 毫秒覆盖可注入，便于测试与定时扫描）
+ * @param {{now?:number, sla?:{PENDING_AUTO_APPROVE_MS?:number,RETURN_AUTO_CONFIRM_MS?:number,SHIPPING_DELAY_MS?:number}}} params
+ */
+export async function runAfterSaleSlaScan(params = {}) {
+  await wait(20, 60);
+  const now = Number.isFinite(Number(params && params.now)) && Number(params.now) > 0 ? Number(params.now) : nowTs();
+  const summary = runAfterSaleSlaScanInternal(now, { sla: params && params.sla });
+  return ok({ ...summary, serviceScore: readReputationState().serviceScore });
+}
+
+/* -------- 激励纠偏 §1.2：服务分 / 提醒 API -------- */
+
+/** 平台服务分（只读；登录用户可读脱敏版：无原始 buyerUserId；工厂页面展示评分与扣分原因） */
+export async function getMerchantReputation(params = {}) {
+  await wait(40, 100);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  const scan = params && params.scan === false
+    ? null
+    : runAfterSaleSlaScanInternal(Number.isFinite(Number(params && params.now)) && Number(params.now) > 0 ? Number(params.now) : nowTs(), { sla: params && params.sla });
+  return ok({
+    reputation: publicReputationPayload(readReputationState()),
+    scanned: scan ? { shippingDelayed: scan.shippingDelayed, autoApprovedRefund: scan.autoApprovedRefund, autoApprovedReturn: scan.autoApprovedReturn, autoRefundedReturn: scan.autoRefundedReturn } : null,
+  });
+}
+
+/** 确认关闭商家服务分弹窗提醒（仅 factory；忽略 warningId 时确认全部未确认提醒） */
+export async function acknowledgeMerchantWarning(warningIdInput) {
+  await wait(30, 80);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  if (guard.user.role !== 'factory') return fail(ERROR_CODES.FORBIDDEN, '仅工厂 / 商家账号可确认服务分提醒', { field: 'role' });
+  let warningId = warningIdInput;
+  if (warningIdInput && typeof warningIdInput === 'object') warningId = warningIdInput.warningId || warningIdInput.id;
+  const ack = reputation.acknowledgeWarning(readReputationState(), warningId, nowTs());
+  if (ack.acknowledged > 0) writeReputationState(ack.state);
+  return ok({ acknowledged: ack.acknowledged, reputation: publicReputationPayload(readReputationState()) });
+}
+
+/** 公开服务分摘要（买家订单页「平台服务保障」提示；仅聚合分数，不含任何审计明细 / 买家信息） */
+export async function getMerchantServiceSummary() {
+  await wait(30, 80);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  const standing = reputation.serviceStanding(readReputationState());
+  return ok({
+    serviceScore: standing.serviceScore,
+    initialScore: standing.initialScore,
+    minScore: standing.minScore,
+    maxScore: standing.maxScore,
+    statusLabel: standing.statusLabel,
+    totalDeducted: standing.totalDeducted,
+    distinctBuyersCount: standing.distinctBuyersCount,
+    updatedAt: standing.updatedAt,
+    policy: {
+      distinctBuyersPerDeduction: reputation.ADVERSE_BUYERS_PER_DEDUCTION,
+      penaltyPerTier: reputation.SCORE_PENALTY_PER_TIER,
+      maxApplies: afterSale.AFTER_SALE_MAX_APPLIES,
+      slaHours: afterSale.AFTER_SALE_SLA_HOURS,
+    },
+  });
+}
+
+/**
+ * 买家申请售后（仅订单归属本人）：paid → 仅退款（无 7 天截止）；shipped/done 且 7 天窗口内 → 退货退款；每单生命周期最多 3 次
+ */
+export async function applyAfterSale(params = {}) {
+  await wait(120, 260);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
+  const orderId = String(params.orderId || '');
+  const orders = readOrders(guard.user.id);
+  const index = orders.findIndex((order) => order && order.id === orderId);
+  if (index < 0) return fail(ERROR_CODES.ORDER_NOT_FOUND, MESSAGES.orders.loadFailed, { field: 'orderId' });
+  const now = nowTs();
+  const result = afterSale.createAfterSaleRecord(orders[index], { type: params.type, reason: params.reason }, now);
+  if (!result.ok) return fail(result.error.code, result.error.message, result.error.field ? { field: result.error.field } : {});
+  const nextOrders = orders.slice();
+  nextOrders[index] = result.order;
+  writeOrders(guard.user.id, nextOrders);
+  const record = result.afterSale;
+  const typeLabel = afterSale.AFTER_SALE_TYPES[record.type] || record.type;
+  notifySafe(guard.user.id, {
+    type: 'after-sale-applied',
+    title: '售后申请已提交，等待商家处理',
+    body: '订单 ' + orderId + ' 的「' + typeLabel + '」申请已提交，等待商家处理（演示）',
+    orderId,
+    afterSaleId: record.id,
+  });
+  notifySafe(notifications.ROLE_FACTORY_TARGET, {
+    type: 'after-sale-applied',
+    title: '新售后申请',
+    body: '订单 ' + orderId + ' 申请「' + typeLabel + '」：' + record.reason + '，请及时处理',
+    orderId,
+    afterSaleId: record.id,
+  });
+  return ok({ order: result.order, afterSale: record, quota: afterSale.afterSaleApplyUsage(result.order), message: '售后申请已提交，等待商家处理（演示）' });
+}
+
+/** 买家填写退货物流（仅本人；approved 的退货退款 → returning） */
+export async function submitAfterSaleReturn(params = {}) {
+  await wait(120, 260);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
+  const orderId = String(params.orderId || '');
+  const orders = readOrders(guard.user.id);
+  const index = orders.findIndex((order) => order && order.id === orderId);
+  if (index < 0) return fail(ERROR_CODES.ORDER_NOT_FOUND, MESSAGES.orders.loadFailed, { field: 'orderId' });
+  const now = nowTs();
+  const result = afterSale.submitReturnShipment(orders[index], params.afterSaleId, { carrier: params.carrier, trackingNo: params.trackingNo }, now);
+  if (!result.ok) return fail(result.error.code, result.error.message, result.error.field ? { field: result.error.field } : {});
+  const nextOrders = orders.slice();
+  nextOrders[index] = result.order;
+  writeOrders(guard.user.id, nextOrders);
+  const record = result.afterSale;
+  notifySafe(notifications.ROLE_FACTORY_TARGET, {
+    type: 'after-sale-returned',
+    title: '买家已寄回，请收货确认',
+    body: '订单 ' + orderId + ' 买家已寄回商品（' + record.returnCarrier + ' ' + record.returnTrackingNo + '），请收货确认后退款',
+    orderId,
+    afterSaleId: record.id,
+  });
+  return ok({ order: result.order, afterSale: record, message: '退货物流已填写，等待商家收货退款' });
+}
+
+/** 买家撤销售后申请（仅本人；pending / approved → cancelled；returning 不可撤销） */
+export async function cancelAfterSaleRequest(params = {}) {
+  await wait(100, 220);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
+  const orderId = String(params.orderId || '');
+  const orders = readOrders(guard.user.id);
+  const index = orders.findIndex((order) => order && order.id === orderId);
+  if (index < 0) return fail(ERROR_CODES.ORDER_NOT_FOUND, MESSAGES.orders.loadFailed, { field: 'orderId' });
+  const now = nowTs();
+  const result = afterSale.cancelAfterSaleRequest(orders[index], params.afterSaleId, { actor: 'buyer' }, now);
+  if (!result.ok) return fail(result.error.code, result.error.message, result.error.field ? { field: result.error.field } : {});
+  const nextOrders = orders.slice();
+  nextOrders[index] = result.order;
+  writeOrders(guard.user.id, nextOrders);
+  const record = result.afterSale;
+  notifySafe(notifications.ROLE_FACTORY_TARGET, {
+    type: 'after-sale-cancelled',
+    title: '买家已撤销售后申请',
+    body: '订单 ' + orderId + ' 的售后申请已被买家撤销',
+    orderId,
+    afterSaleId: record.id,
+  });
+  return ok({ order: result.order, afterSale: record, message: '售后申请已撤销' });
+}
+
+/** 工厂 / 商家履约工作台（仅 role==='factory'）：订单摘要 / 三类列表 / 售后列表 / 通知 / 统计 */
+export async function getFulfillmentOrders() {
+  await wait(160, 320);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  if (guard.user.role !== 'factory') {
+    return fail(ERROR_CODES.FORBIDDEN, '仅工厂 / 商家账号可访问订单履约与售后', { field: 'role' });
+  }
+  runAfterSaleSlaScanInternal(nowTs());
+  const now = nowTs();
+  const summaries = [];
+  for (const entry of scanAllOrders()) {
+    const owner = findUserById(entry.ownerUserId);
+    const orderKey = orderKeyFor(entry.ownerUserId);
+    for (const order of entry.orders) {
+      if (!order || !order.id) continue;
+      summaries.push(sanitizeOrderForFactory(order, entry.ownerUserId, orderKey, owner, now));
+    }
+  }
+  summaries.sort((a, b) => b.createdAt - a.createdAt || String(b.id).localeCompare(String(a.id)));
+  const pendingShip = summaries.filter((item) => item.status === 'paid' && !item.activeAfterSale);
+  const inTransit = summaries.filter((item) => item.status === 'shipped').sort((a, b) => b.shippedAt - a.shippedAt);
+  const completed = summaries.filter((item) => item.status === 'done').sort((a, b) => b.receivedAt - a.receivedAt);
+  const refunded = summaries.filter((item) => item.status === 'refunded').sort((a, b) => b.refundedAt - a.refundedAt);
+
+  const allAfterSales = [];
+  for (const summary of summaries) {
+    for (const record of summary.afterSales) {
+      if (record.status === 'cancelled') continue;
+      allAfterSales.push({
+        ...record,
+        afterSaleId: record.id,
+        typeLabel: afterSale.AFTER_SALE_TYPES[record.type] || record.type,
+        statusLabel: afterSale.AFTER_SALE_STATUS[record.status] || record.status,
+        orderId: summary.id,
+        orderKey: summary.orderKey,
+        orderStatus: summary.status,
+        orderStatusLabel: summary.statusLabel,
+        buyer: summary.buyer,
+        receiver: summary.receiver,
+        order: summary,
+      });
+    }
+  }
+  const priority = { pending: 0, approved: 1, returning: 2, rejected: 3, refunded: 4 };
+  allAfterSales.sort(
+    (a, b) =>
+      (priority[a.status] === undefined ? 9 : priority[a.status]) - (priority[b.status] === undefined ? 9 : priority[b.status]) ||
+      (b.refundedAt || b.requestedAt || 0) - (a.refundedAt || a.requestedAt || 0),
+  );
+  let refundedKept = 0;
+  const afterSales = allAfterSales.filter((item) => {
+    if (item.status !== 'refunded') return true;
+    refundedKept += 1;
+    return refundedKept <= afterSale.AFTER_SALE_LIMITS.RECENT_REFUNDED_MAX;
+  });
+  const countBy = (status) => allAfterSales.filter((item) => item.status === status).length;
+  const inbox = notificationInbox(guard.user);
+  const repPayload = publicReputationPayload(readReputationState());
+  const stats = {
+    totalOrders: summaries.length,
+    pendingShip: pendingShip.length,
+    readyToShip: pendingShip.filter((item) => item.productionReady).length,
+    inTransit: inTransit.length,
+    completed: completed.length,
+    refundedOrders: refunded.length,
+    completedOrRefunded: completed.length + refunded.length,
+    paidBlockedByAfterSale: summaries.filter((item) => item.status === 'paid' && item.activeAfterSale).length,
+    afterSalePending: countBy('pending'),
+    afterSaleApproved: countBy('approved'),
+    afterSaleReturning: countBy('returning'),
+    afterSaleRejected: countBy('rejected'),
+    afterSaleRefunded: countBy('refunded'),
+    afterSaleActive: countBy('pending') + countBy('approved') + countBy('returning'),
+    afterSalesTotal: allAfterSales.length,
+    serviceScore: repPayload.serviceScore,
+    pendingWarningCount: repPayload.pendingWarningCount,
+  };
+  return ok({
+    orders: summaries,
+    pendingShip,
+    inTransit,
+    completed,
+    refunded,
+    afterSales,
+    notifications: inbox.notifications,
+    unreadCount: inbox.unreadCount,
+    reputation: repPayload,
+    stats,
+    generatedAt: now,
+  });
+}
+
+/** 工厂 / 商家发货（仅 factory；仅 paid 且无 active 售后；重复发货 / 非法状态明确拒绝） */
+export async function shipOrder(params = {}) {
+  await wait(120, 260);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  if (guard.user.role !== 'factory') return fail(ERROR_CODES.FORBIDDEN, '仅工厂 / 商家账号可以发货', { field: 'role' });
+  runAfterSaleSlaScanInternal(nowTs());
+  const located = locateOrderEverywhere(params);
+  if (located.error) return located.error;
+  const { ownerUserId, orders, index, order } = located.found;
+  if (order.status !== 'paid') {
+    return fail(
+      ERROR_CODES.SHIP_STATE_INVALID,
+      order.status === 'shipped'
+        ? '订单已发货，请勿重复发货'
+        : '仅待发货（已支付）的订单可以发货（当前：' + (ORDER_STATUS_LABEL[order.status] || order.status) + '）',
+      { field: 'orderId' },
+    );
+  }
+  const base = afterSale.withAfterSaleDefaults(order);
+  if (afterSale.activeAfterSale(base)) {
+    return fail(ERROR_CODES.AFTER_SALE_ACTIVE, '该订单有正在处理中的售后，请先处理售后后再发货', { field: 'orderId' });
+  }
+  const limits = afterSale.AFTER_SALE_LIMITS;
+  let carrier = String(params.carrier === undefined || params.carrier === null ? '' : params.carrier).trim();
+  let trackingNo = String(params.trackingNo === undefined || params.trackingNo === null ? '' : params.trackingNo).trim();
+  const now = nowTs();
+  // 省略时生成演示值（UI 会要求填写；直接调用 API 也能跑通演示发货）
+  if (!carrier) carrier = '演示快递';
+  if (carrier.length > limits.CARRIER_MAX) {
+    return fail(ERROR_CODES.SHIP_CARRIER_INVALID, '承运商不能超过 ' + limits.CARRIER_MAX + ' 个字', { field: 'carrier' });
+  }
+  if (!trackingNo) trackingNo = 'DEMO' + (String(order.id || '').replace(/\D/g, '').slice(-10) || String(now));
+  if (trackingNo.length < limits.TRACKING_MIN || trackingNo.length > limits.TRACKING_MAX) {
+    return fail(ERROR_CODES.SHIP_TRACKING_INVALID, '运单号长度需为 ' + limits.TRACKING_MIN + '–' + limits.TRACKING_MAX + ' 位', { field: 'trackingNo' });
+  }
+  const updated = {
+    ...base,
+    status: ORDER_STATUS.shipped,
+    statusLabel: ORDER_STATUS_LABEL.shipped,
+    shippedAt: now,
+    fulfillment: {
+      ...base.fulfillment,
+      status: 'shipped',
+      shippedAt: now,
+      carrier,
+      trackingNo,
+      events: [
+        ...base.fulfillment.events,
+        { at: now, actor: 'merchant', type: 'shipped', title: '商家已发货', message: '商家已发货：' + carrier + ' ' + trackingNo },
+      ],
+    },
+    updatedAt: now,
+  };
+  const nextOrders = orders.slice();
+  nextOrders[index] = updated;
+  writeOrders(ownerUserId, nextOrders);
+  notifySafe(ownerUserId, {
+    type: 'order-shipped',
+    title: '商家已发货',
+    body: '订单 ' + order.id + ' 已发货：' + carrier + ' ' + trackingNo + '，请留意物流并确认收货',
+    orderId: order.id,
+  });
+  return ok({
+    order: sanitizeOrderForFactory(updated, ownerUserId, orderKeyFor(ownerUserId), findUserById(ownerUserId), now),
+    message: '已发货并通知买家',
+  });
+}
+
+/**
+ * 工厂 / 商家审核售后（仅 factory；仅 pending）
+ * approve + refund → 直接退款完成（回补库存一次）；approve + return-refund → 待买家退货；拒绝 → note 必填 ≥2 字。
+ */
+export async function decideAfterSale(params = {}) {
+  await wait(140, 300);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  if (guard.user.role !== 'factory') return fail(ERROR_CODES.FORBIDDEN, '仅工厂 / 商家账号可以审核售后', { field: 'role' });
+  runAfterSaleSlaScanInternal(nowTs());
+  const located = locateOrderEverywhere(params);
+  if (located.error) return located.error;
+  const { ownerUserId, orders, index, order } = located.found;
+  const now = nowTs();
+  const result = afterSale.decideAfterSale(
+    order,
+    params.afterSaleId,
+    { approve: params.approve === true, note: params.note, actor: 'merchant' },
+    now,
+  );
+  if (!result.ok) return fail(result.error.code, result.error.message, result.error.field ? { field: result.error.field } : {});
+  let nextOrder = result.order;
+  let restock = null;
+  if (result.requiresStockRestore) {
+    const restored = restoreStockOnce(nextOrder, result.afterSale.id, now);
+    if (!restored.ok) return restored.error;
+    nextOrder = restored.order;
+        restock = {
+          restored: restored.restored === true,
+          items: restored.items || [],
+          batches: restored.batches || [],
+          restoreApprox: restored.restoreApprox === true,
+          stockRestoreNeedsManual: restored.stockRestoreNeedsManual === true,
+          dealEventsRolledBack: restored.dealEventsRolledBack === true,
+          salesRolledBack: restored.salesRolledBack === true,
+          dealRollback: restored.dealRollback || null,
+          salesRollback: restored.salesRollback || null,
+        };
+  }
+  const nextOrders = orders.slice();
+  nextOrders[index] = nextOrder;
+  writeOrders(ownerUserId, nextOrders);
+  const record = afterSale.findAfterSale(nextOrder, result.afterSale.id);
+  const typeLabel = afterSale.AFTER_SALE_TYPES[record.type] || record.type;
+  let message = '已拒绝售后申请';
+  let reputationResult = null;
+  if (result.outcome === 'refunded') {
+    message = '已同意退款，退款已完成（演示）';
+    notifySafe(ownerUserId, {
+      type: 'after-sale-refunded',
+      title: '商家同意退款，退款已完成（演示）',
+      body: '订单 ' + order.id + ' 的「' + typeLabel + '」已退款 ' + formatCents(record.amountCents) + '（演示，不真实扣款）',
+      orderId: order.id,
+      afterSaleId: record.id,
+    });
+  } else if (result.outcome === 'approved') {
+    message = '已同意退货退款，等待买家寄回';
+    notifySafe(ownerUserId, {
+      type: 'after-sale-approved',
+      title: '商家同意退货退款，请填写退货物流',
+      body: '订单 ' + order.id + ' 的退货退款申请已通过，请在订单页填写退货物流（承运商与运单号）',
+      orderId: order.id,
+      afterSaleId: record.id,
+    });
+  } else {
+    notifySafe(ownerUserId, {
+      type: 'after-sale-rejected',
+      title: '商家已拒绝售后',
+      body: '商家拒绝售后：' + record.decisionNote + '（订单 ' + order.id + '）',
+      orderId: order.id,
+      afterSaleId: record.id,
+    });
+    // 激励纠偏 §1.2：商家拒绝售后计入商家 adverse（按 buyerUserId 去重；满 3 位不同用户扣 10 分 + 提醒）
+    reputationResult = recordMerchantAdverseInternal({
+      buyerUserId: ownerUserId,
+      type: reputation.ADVERSE_TYPES.AFTER_SALE_REJECTED,
+      orderId: order.id,
+      afterSaleId: record.id,
+      at: now,
+      note: '商家拒绝售后：' + record.decisionNote,
+    });
+  }
+  return ok({
+    order: sanitizeOrderForFactory(nextOrder, ownerUserId, orderKeyFor(ownerUserId), findUserById(ownerUserId), now),
+    afterSale: record,
+    outcome: result.outcome,
+    restock,
+    message,
+    reputation: {
+      changed: Boolean(reputationResult && reputationResult.changed),
+      warningTriggered: Boolean(reputationResult && reputationResult.deductionTriggered),
+      serviceScore: readReputationState().serviceScore,
+    },
+  });
+}
+
+/** 工厂 / 商家确认收到退货并退款（仅 factory；仅 returning；库存只回补一次） */
+export async function confirmAfterSaleReturn(params = {}) {
+  await wait(140, 300);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  if (guard.user.role !== 'factory') return fail(ERROR_CODES.FORBIDDEN, '仅工厂 / 商家账号可确认退货并退款', { field: 'role' });
+  runAfterSaleSlaScanInternal(nowTs());
+  const located = locateOrderEverywhere(params);
+  if (located.error) return located.error;
+  const { ownerUserId, orders, index, order } = located.found;
+  const now = nowTs();
+  const result = afterSale.confirmReturnReceived(order, params.afterSaleId, { note: params.note, actor: 'merchant' }, now);
+  if (!result.ok) return fail(result.error.code, result.error.message, result.error.field ? { field: result.error.field } : {});
+  // 状态机只允许 returning → refunded；再叠加 stockRestored 幂等闸门，绝不重复加库存
+  const restored = restoreStockOnce(result.order, result.afterSale.id, now);
+  if (!restored.ok) return restored.error;
+  const nextOrder = restored.order;
+  const nextOrders = orders.slice();
+  nextOrders[index] = nextOrder;
+  writeOrders(ownerUserId, nextOrders);
+  const record = afterSale.findAfterSale(nextOrder, result.afterSale.id);
+  notifySafe(ownerUserId, {
+    type: 'after-sale-refunded',
+    title: '退货已签收，退款已完成（演示）',
+    body: '订单 ' + order.id + ' 的退货已签收，已退款 ' + formatCents(record.amountCents) + '（演示，不真实扣款）',
+    orderId: order.id,
+    afterSaleId: record.id,
+  });
+  return ok({
+    order: sanitizeOrderForFactory(nextOrder, ownerUserId, orderKeyFor(ownerUserId), findUserById(ownerUserId), now),
+    afterSale: record,
+    outcome: 'refunded',
+    restock: {
+      restored: restored.restored === true,
+      items: restored.items || [],
+      batches: restored.batches || [],
+      restoreApprox: restored.restoreApprox === true,
+      stockRestoreNeedsManual: restored.stockRestoreNeedsManual === true,
+      dealEventsRolledBack: restored.dealEventsRolledBack === true,
+      salesRolledBack: restored.salesRolledBack === true,
+      dealRollback: restored.dealRollback || null,
+      salesRollback: restored.salesRollback || null,
+    },
+    message: '已确认收货并退款（演示）',
+  });
+}
+
+/**
+ * 工厂批次完工入库 → 标记订单 productionReady（仅 factory；内部导出但可测）
+ * production-api#completeBatch 通过 api.markOrderProductionReady?.(orderId, {batchId, at}) 调用；幂等，不改变订单主状态。
+ */
+export async function markOrderProductionReady(orderIdInput, options = {}) {
+  await wait(20, 60);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  if (guard.user.role !== 'factory') return fail(ERROR_CODES.FORBIDDEN, '仅工厂 / 商家账号可标记工厂完工入库', { field: 'role' });
+  const orderId = orderIdInput && typeof orderIdInput === 'object' ? orderIdInput.orderId : orderIdInput;
+  const params = { ...(options || {}), orderId: String(orderId || '') };
+  if (options && options.orderKey) params.orderKey = options.orderKey;
+  if (options && options.ownerUserId) params.ownerUserId = options.ownerUserId;
+  const located = locateOrderEverywhere(params);
+  if (located.error) return located.error;
+  const { ownerUserId, orders, index, order } = located.found;
+  const now = nowTs();
+  const batchId = String((options && options.batchId) || '');
+  const result = afterSale.markOrderProductionReady(order, { batchId, at: (options && options.at) || now }, now);
+  if (!result.ok) return fail(result.error.code, result.error.message, result.error.field ? { field: result.error.field } : {});
+  const nextOrders = orders.slice();
+  nextOrders[index] = result.order;
+  writeOrders(ownerUserId, nextOrders);
+  if (result.changed) {
+    notifySafe(ownerUserId, {
+      type: 'production-ready',
+      title: '工厂已完工，等待商家发货',
+      body: '订单 ' + order.id + ' 对应工厂批次' + (batchId ? '（' + batchId + '）' : '') + '已完工入库，等待商家发货',
+      orderId: order.id,
+    });
+  }
+  return ok({
+    order: sanitizeOrderForFactory(result.order, ownerUserId, orderKeyFor(ownerUserId), findUserById(ownerUserId), now),
+    changed: result.changed === true,
+    idempotent: result.idempotent === true,
+  });
+}
+
+/** 当前登录者的通知（买家仅本人；factory 可读自身 + role:factory；不混入其他买家 / 其他角色） */
+export async function listMyNotifications() {
+  await wait(60, 140);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  runAfterSaleSlaScanInternal(nowTs());
+  const inbox = notificationInbox(guard.user);
+  return ok({
+    notifications: inbox.notifications.slice(0, notifications.NOTIFICATION_MAX),
+    unreadCount: inbox.unreadCount,
+    total: inbox.total,
+    role: guard.user.role === 'factory' ? 'factory' : 'shopper',
+  });
+}
+
+/**
+ * 标记通知已读（仅自己可见的通知；ids 省略 / 'all' → 全部已读；传数组 → 仅这些 id）
+ * 他人通知 id 传入也不会被改动（按收件人集合过滤）。
+ */
+export async function markNotificationsRead(idsInput) {
+  await wait(40, 100);
+  const guard = requireUser();
+  if (guard.error) return guard.error;
+  const targets = notifications.notificationTargetsFor(guard.user);
+  let ids = idsInput;
+  if (idsInput && typeof idsInput === 'object' && !Array.isArray(idsInput)) ids = idsInput.ids;
+  const result = notifications.markNotificationsReadForTargets(targets, ids, nowTs());
+  const inbox = notificationInbox(guard.user);
+  return ok({
+    marked: result.marked,
+    unreadCount: inbox.unreadCount,
+    total: inbox.total,
+    notifications: inbox.notifications,
+  });
 }
 
 /* ==================== CR-01：检索 / 事件 / 榜单 ==================== */
@@ -3105,13 +5001,14 @@ export async function searchProducts(query, options = {}) {
     return fail(ERROR_CODES.SEARCH_QUERY_TOO_LONG, MESSAGES.search.queryTooLong, { field: 'searchKeyword' });
   }
 
-  const sort = SEARCH_SORTS.some((option) => option.key === options.sort) ? options.sort : 'relevance';
+  // 2026-12-24：排序展示层把价格合并为单按钮，但搜索结果内部值域仍兼容 price-asc / price-desc（normalizeSearchSort）
+  const sort = normalizeSearchSort(options.sort);
   const page = Math.max(1, Math.trunc(Number(options.page) || 1));
   const pageSize = Math.max(1, Math.trunc(Number(options.pageSize) || SEARCH_LIMITS.PAGE_SIZE));
   const products = currentProducts();
   const categoryNames = currentCategoryNames();
   const now = nowTs();
-  const dealHeat = dealHeatMap(readEvents(STORAGE_KEYS.dealEvents), now, products);
+  const dealHeat = dealHeatMap(activeDealEvents(), now, products);
 
   const catalog = searchCatalog(products, raw, {
     sort,
@@ -3264,6 +5161,13 @@ export async function recordSearchEvent(params = {}) {
   return ok({ recorded, events: readEvents(STORAGE_KEYS.searchEvents).length, history: getSearchHistory() });
 }
 
+/**
+ * R5(3)：榜单/热度/事件读取只取 active 成交事件（防 rolledBack:true 的标记事件进入聚合；正常回滚走物理移除 + 审计）。
+ */
+function activeDealEvents() {
+  return readEvents(STORAGE_KEYS.dealEvents).filter((event) => event && event.rolledBack !== true);
+}
+
 /** 内部：写一条或多条成交事件（容量上限 1000 条） */
 function appendDealEvents(items, now) {
   const list = readEvents(STORAGE_KEYS.dealEvents);
@@ -3275,6 +5179,7 @@ function appendDealEvents(items, now) {
       qty: Math.max(1, Math.trunc(Number(item.qty) || 1)),
       unitPriceCents: Number(item.unitPriceCents) || Number(item.priceCents) || 0,
       orderId: item.orderId || '',
+      ownerUserId: item.ownerUserId ? String(item.ownerUserId) : '',
       at: now,
     });
   }
@@ -3286,7 +5191,7 @@ function appendDealEvents(items, now) {
 export async function recordDealEvent(params = {}) {
   await wait(40, 120);
   appendDealEvents([params], Number(params.at) || nowTs());
-  return ok({ recorded: true, events: readEvents(STORAGE_KEYS.dealEvents).length });
+  return ok({ recorded: true, events: activeDealEvents().length });
 }
 
 /** 读取事件（01b §9.5）：opts = { window: 'day'|'week'|'all' } */
@@ -3300,7 +5205,7 @@ export async function getSearchEvents(opts = {}) {
 
 export async function getDealEvents(opts = {}) {
   await wait(40, 120);
-  const events = readEvents(STORAGE_KEYS.dealEvents);
+  const events = opts && opts.includeRolledBack === true ? readEvents(STORAGE_KEYS.dealEvents) : activeDealEvents();
   if (!opts.window || opts.window === 'all') return ok(events);
   const range = windowRange(opts.window, nowTs());
   return ok(events.filter((event) => event && event.at > range.start && event.at <= range.end));
@@ -3318,7 +5223,7 @@ export async function getRanking(kind = RANKING_KINDS.search, windowKey = RANKIN
   const products = currentProducts();
   const now = nowTs();
   const isDeal = kind === RANKING_KINDS.deal;
-  const events = readEvents(isDeal ? STORAGE_KEYS.dealEvents : STORAGE_KEYS.searchEvents);
+  const events = isDeal ? activeDealEvents() : readEvents(STORAGE_KEYS.searchEvents);
   const rows = isDeal
     ? rankByDeal(events, products, windowKey, limit, { now })
     : rankBySearch(events, products, windowKey, limit, { now });
@@ -3370,11 +5275,231 @@ export const __seed = {
   buildSeedEvents,
   buildSeedOrders,
   PRODUCT_SEARCH_PATCH,
+  /** 2026-12-24：主打商品卖点 + 证据补丁表（演示证书/报告编号） */
+  PRODUCT_SELLING_POINTS,
   /** CR-05：代表性商品的结构化参数与执行标准（探针与验收脚本据此核对） */
   CR05_PROFILES,
   SEED_BATCHES,
   buildSeedBatches,
 };
+
+/**
+ * V2-R4：退款回滚只读汇总（不触发 SLA 扫描、不写存储）。供测试 / 报告量化退款副作用完成度与尚未完成的回滚项。
+ * @param {{userId?:string, ownerUserId?:string}} [params] 可选按订单归属账号过滤
+ * 口径（整单全额退款；本轮不做部分退款）：
+ *  - refundOrders = 至少有一条 status==='refunded' 售后记录的订单数；refundRecords = 这些退款记录数。
+ *  - dealEvents：expectedOrders=refundOrders（每单都应完成成交事件回滚 guard）；rolledBackOrders=全部退款记录均带
+ *    dealEventsRolledBack（或 stockRestoreInfo.dealEventsRolledBack）；missingOrders=其余。rolledBackEvents/rolledBackQty 取自
+ *    记录 stockRestoreInfo.dealRollback（旧记录回落审计 sxg:events:deal:rollbacks）；missingActiveEvents/Qty 为 sxg:events:deal 中
+ *    仍残留且匹配退款订单 orderId（+ownerUserId）的 active 事件；expectedEvents = rolledBackEvents + missingActiveEvents。
+ *  - sales：rolledBackOrders / missingOrders（按订单全部退款记录的 salesRolledBack guard）；skippedNotCountedOrders 为旧订单/注入单
+ *    未计入销量（无 salesCounted）而按口径不扣减的已回滚订单；rolledBackQty 为实际回滚商品数量合计；clampedItems 为触底 0 的条目数。
+ *  - stock：stockRestoredCount = 退款记录中 stockRestored===true 的记录数（正常等于 refundRecords）；restoreApproxCount / needsManualCount
+ *    为退款记录中 restoreApprox / stockRestoreNeedsManual 标记数。
+ *  - pendingRollback：退款记录中 deal/sales guard 未齐的尚未完成项；legacyLazy* 特指 stockRestored===true 但缺 R5 标记的旧 v2 记录
+ *    （由下一次 SLA 扫描幂等补做副作用，且绝不二次回补库存）。
+ */
+export async function getRefundRollbackSummary(params = {}) {
+  await wait(20, 60);
+  const userIdFilter = params && (params.userId || params.ownerUserId) ? String(params.userId || params.ownerUserId) : '';
+  const num = (value) => Math.max(0, Math.trunc(Number(value) || 0));
+  const records = [];
+  for (const entry of scanAllOrders()) {
+    if (userIdFilter && entry.ownerUserId !== userIdFilter) continue;
+    for (const order of entry.orders) {
+      if (!order || typeof order !== 'object') continue;
+      const refunded = afterSale.afterSalesOf(order).filter((item) => item.status === 'refunded');
+      if (refunded.length) records.push({ ownerUserId: entry.ownerUserId, order, refunded });
+    }
+  }
+  const activeDealEvents = readEvents(STORAGE_KEYS.dealEvents).filter((event) => event && event.rolledBack !== true);
+  const audits = readEvents(DEAL_ROLLBACK_STORAGE_KEY);
+  const missingByOrder = new Map();
+  const matchedEventKeys = new Set();
+  for (const event of activeDealEvents) {
+    if (!event || !event.orderId) continue;
+    const eventOwner = event.ownerUserId ? String(event.ownerUserId) : '';
+    for (const rec of records) {
+      if (String(rec.order.id) !== String(event.orderId)) continue;
+      if (eventOwner && rec.ownerUserId && eventOwner !== rec.ownerUserId) continue;
+      const eventKey = String(event.id || (event.orderId + '|' + event.at + '|' + event.productId + '|' + event.qty));
+      if (matchedEventKeys.has(eventKey)) break;
+      matchedEventKeys.add(eventKey);
+      const orderKey = rec.ownerUserId + '|' + rec.order.id;
+      const cur = missingByOrder.get(orderKey) || { events: 0, qty: 0 };
+      cur.events += 1;
+      cur.qty += num(event.qty);
+      missingByOrder.set(orderKey, cur);
+      break; // 旧事件无 ownerUserId 时只归属首个匹配的退款订单，避免重复计数
+    }
+  }
+  const totals = {
+    refundOrders: 0, refundRecords: 0,
+    dealRolledBackOrders: 0, dealMissingOrders: 0, dealRolledBackEvents: 0, dealRolledBackQty: 0, missingActiveEvents: 0, missingActiveQty: 0,
+    salesRolledBackOrders: 0, salesMissingOrders: 0, salesRolledBackQty: 0, skippedNotCountedOrders: 0, clampedSalesItems: 0,
+    stockRestoredCount: 0, stockRestoredOrders: 0, restoreApproxCount: 0, restoreApproxOrders: 0, needsManualCount: 0, needsManualOrders: 0,
+    pendingRollbackOrders: 0, pendingRollbackRecords: 0, legacyLazyOrders: 0, legacyLazyRecords: 0,
+  };
+  const byUserMap = new Map();
+  const ordersOut = [];
+  const pendingList = [];
+  for (const rec of records.slice().sort((a, b) => a.ownerUserId.localeCompare(b.ownerUserId) || String(a.order.id).localeCompare(String(b.order.id)))) {
+    const order = rec.order;
+    const orderKey = rec.ownerUserId + '|' + order.id;
+    if (!byUserMap.has(rec.ownerUserId)) {
+      byUserMap.set(rec.ownerUserId, {
+        userId: rec.ownerUserId, refundOrders: 0, refundRecords: 0,
+        dealRolledBackOrders: 0, dealMissingOrders: 0, dealRolledBackEvents: 0, missingActiveEvents: 0,
+        salesRolledBackOrders: 0, salesMissingOrders: 0, skippedNotCountedOrders: 0, rolledBackSalesQty: 0,
+        stockRestoredCount: 0, stockRestoredOrders: 0, restoreApproxCount: 0, restoreApproxOrders: 0, needsManualCount: 0, needsManualOrders: 0,
+        pendingRollbackOrders: 0, pendingRollbackRecords: 0, legacyLazyOrders: 0, legacyLazyRecords: 0,
+      });
+    }
+    const u = byUserMap.get(rec.ownerUserId);
+    const detail = {
+      userId: rec.ownerUserId, orderId: order.id, status: String(order.status || ''), salesCounted: order.salesCounted === true,
+      refundedRecords: rec.refunded.length,
+      dealEventsRolledBack: true, salesRolledBack: true, stockRestored: true, restoreApprox: false, stockRestoreNeedsManual: false,
+      pendingRollback: false, pendingLegacy: false,
+      rolledBackDealEvents: 0, rolledBackDealQty: 0, missingActiveEvents: 0, missingActiveQty: 0,
+      salesRollbackQty: 0, salesSkippedNotCounted: false, afterSales: [],
+    };
+    for (const ar of rec.refunded) {
+      const info = ar.stockRestoreInfo && typeof ar.stockRestoreInfo === 'object' ? ar.stockRestoreInfo : {};
+      const dealDone = ar.dealEventsRolledBack === true || info.dealEventsRolledBack === true;
+      const salesDone = ar.salesRolledBack === true || info.salesRolledBack === true;
+      const stockDone = ar.stockRestored === true;
+      const restoreApprox = ar.restoreApprox === true || info.restoreApprox === true;
+      const needsManual = ar.stockRestoreNeedsManual === true || info.stockRestoreNeedsManual === true;
+      const dr = info.dealRollback && typeof info.dealRollback === 'object' ? info.dealRollback : null;
+      let removedEvents = 0;
+      let removedQty = 0;
+      if (dr) {
+        removedEvents = num(dr.removed != null ? dr.removed : dr.removedCount);
+        removedQty = num(dr.removedQty);
+        if (!removedQty && Array.isArray(dr.removedEvents)) removedQty = dr.removedEvents.reduce((sum, item) => sum + num(item && item.qty), 0);
+      } else {
+        const matchedAudits = (Array.isArray(audits) ? audits : []).filter((a) => a && a.orderId === order.id && (!a.afterSaleId || a.afterSaleId === ar.id));
+        removedEvents = matchedAudits.reduce((sum, a) => sum + num(a.removedCount), 0);
+        removedQty = matchedAudits.reduce((sum, a) => sum + num(a.removedQty), 0);
+      }
+      const sr = info.salesRollback && typeof info.salesRollback === 'object' ? info.salesRollback : null;
+      const salesItems = sr && Array.isArray(sr.items) ? sr.items : [];
+      const salesQty = sr && sr.rolledBack === true ? salesItems.reduce((sum, item) => sum + num(item && item.qty), 0) : 0;
+      const salesSkipped = Boolean(sr && sr.skipped === true && sr.reason === 'order-not-sales-counted');
+      const clamped = salesItems.some((item) => item && item.clamped === true);
+      if (clamped) totals.clampedSalesItems += 1;
+      detail.afterSales.push({
+        afterSaleId: ar.id, refundedAt: Number(ar.refundedAt) || 0, stockRestored: stockDone,
+        dealEventsRolledBack: dealDone, salesRolledBack: salesDone, restoreApprox, stockRestoreNeedsManual: needsManual,
+        batchRestoreStatus: String(info.batchRestoreStatus || ''), approximated: info.approximated === true,
+        removedDealEvents: removedEvents, removedDealQty: removedQty, salesRollbackQty: salesQty,
+        salesSkippedNotCounted: salesSkipped, salesClamped: clamped,
+        pendingDealRollback: !dealDone, pendingSalesRollback: !salesDone,
+      });
+      detail.dealEventsRolledBack = detail.dealEventsRolledBack && dealDone;
+      detail.salesRolledBack = detail.salesRolledBack && salesDone;
+      detail.stockRestored = detail.stockRestored && stockDone;
+      detail.restoreApprox = detail.restoreApprox || restoreApprox;
+      detail.stockRestoreNeedsManual = detail.stockRestoreNeedsManual || needsManual;
+      detail.rolledBackDealEvents += removedEvents;
+      detail.rolledBackDealQty += removedQty;
+      detail.salesRollbackQty += salesQty;
+      detail.salesSkippedNotCounted = detail.salesSkippedNotCounted || salesSkipped;
+      if (stockDone) { totals.stockRestoredCount += 1; u.stockRestoredCount += 1; }
+      if (restoreApprox) { totals.restoreApproxCount += 1; u.restoreApproxCount += 1; }
+      if (needsManual) { totals.needsManualCount += 1; u.needsManualCount += 1; }
+      if (!dealDone || !salesDone) {
+        const legacy = stockDone === true;
+        detail.pendingRollback = true;
+        detail.pendingLegacy = detail.pendingLegacy || legacy;
+        pendingList.push({
+          userId: rec.ownerUserId, orderId: order.id, afterSaleId: ar.id, stockRestored: stockDone,
+          pendingDealRollback: !dealDone, pendingSalesRollback: !salesDone, legacyLazy: legacy,
+          missing: [...(!dealDone ? ['dealEventsRolledBack'] : []), ...(!salesDone ? ['salesRolledBack'] : [])],
+        });
+        totals.pendingRollbackRecords += 1;
+        u.pendingRollbackRecords += 1;
+        if (legacy) { totals.legacyLazyRecords += 1; u.legacyLazyRecords += 1; }
+      }
+    }
+    const missingActive = missingByOrder.get(orderKey) || { events: 0, qty: 0 };
+    detail.missingActiveEvents = missingActive.events;
+    detail.missingActiveQty = missingActive.qty;
+    totals.refundOrders += 1;
+    totals.refundRecords += rec.refunded.length;
+    u.refundOrders += 1;
+    u.refundRecords += rec.refunded.length;
+    if (detail.dealEventsRolledBack) { totals.dealRolledBackOrders += 1; u.dealRolledBackOrders += 1; } else { totals.dealMissingOrders += 1; u.dealMissingOrders += 1; }
+    totals.dealRolledBackEvents += detail.rolledBackDealEvents;
+    totals.dealRolledBackQty += detail.rolledBackDealQty;
+    u.dealRolledBackEvents += detail.rolledBackDealEvents;
+    totals.missingActiveEvents += missingActive.events;
+    totals.missingActiveQty += missingActive.qty;
+    u.missingActiveEvents += missingActive.events;
+    if (detail.salesRolledBack) { totals.salesRolledBackOrders += 1; u.salesRolledBackOrders += 1; } else { totals.salesMissingOrders += 1; u.salesMissingOrders += 1; }
+    totals.salesRolledBackQty += detail.salesRollbackQty;
+    u.rolledBackSalesQty += detail.salesRollbackQty;
+    if (detail.salesSkippedNotCounted && detail.salesRolledBack) { totals.skippedNotCountedOrders += 1; u.skippedNotCountedOrders += 1; }
+    if (detail.stockRestored) { totals.stockRestoredOrders += 1; u.stockRestoredOrders += 1; }
+    if (detail.restoreApprox) { totals.restoreApproxOrders += 1; u.restoreApproxOrders += 1; }
+    if (detail.stockRestoreNeedsManual) { totals.needsManualOrders += 1; u.needsManualOrders += 1; }
+    if (detail.pendingRollback) { totals.pendingRollbackOrders += 1; u.pendingRollbackOrders += 1; }
+    if (detail.pendingLegacy) { totals.legacyLazyOrders += 1; u.legacyLazyOrders += 1; }
+    ordersOut.push(detail);
+  }
+  const byUser = Array.from(byUserMap.values()).sort((a, b) => a.userId.localeCompare(b.userId));
+  return ok({
+    scope: { userId: userIdFilter || null },
+    generatedAt: nowTs(),
+    refundOrders: totals.refundOrders,
+    refundRecords: totals.refundRecords,
+    dealEvents: {
+      expectedOrders: totals.refundOrders,
+      rolledBackOrders: totals.dealRolledBackOrders,
+      missingOrders: totals.dealMissingOrders,
+      rolledBackEvents: totals.dealRolledBackEvents,
+      rolledBackQty: totals.dealRolledBackQty,
+      missingActiveEvents: totals.missingActiveEvents,
+      missingActiveQty: totals.missingActiveQty,
+      expectedEvents: totals.dealRolledBackEvents + totals.missingActiveEvents,
+    },
+    sales: {
+      expectedOrders: totals.refundOrders,
+      rolledBackOrders: totals.salesRolledBackOrders,
+      missingOrders: totals.salesMissingOrders,
+      skippedNotCountedOrders: totals.skippedNotCountedOrders,
+      rolledBackQty: totals.salesRolledBackQty,
+      clampedItems: totals.clampedSalesItems,
+    },
+    stock: {
+      refundRecords: totals.refundRecords,
+      stockRestoredCount: totals.stockRestoredCount,
+      stockRestoredOrders: totals.stockRestoredOrders,
+      restoreApproxCount: totals.restoreApproxCount,
+      restoreApproxOrders: totals.restoreApproxOrders,
+      needsManualCount: totals.needsManualCount,
+      needsManualOrders: totals.needsManualOrders,
+    },
+    pendingRollback: {
+      orders: totals.pendingRollbackOrders,
+      records: totals.pendingRollbackRecords,
+      legacyLazyOrders: totals.legacyLazyOrders,
+      legacyLazyRecords: totals.legacyLazyRecords,
+      list: pendingList.sort((a, b) => a.userId.localeCompare(b.userId) || String(a.orderId).localeCompare(String(b.orderId))),
+    },
+    // 常用平铺别名（测试 / 报告直接读取）
+    stockRestoredCount: totals.stockRestoredCount,
+    restoreApproxCount: totals.restoreApproxCount,
+    needsManualCount: totals.needsManualCount,
+    salesRolledBackOrders: totals.salesRolledBackOrders,
+    dealEventsRolledBackOrders: totals.dealRolledBackOrders,
+    pendingLegacyOrders: totals.legacyLazyOrders,
+    pendingRollbackOrders: totals.pendingRollbackOrders,
+    orders: ordersOut,
+    byUser,
+  });
+}
 
 export const api = {
   bootstrap,
@@ -3447,6 +5572,23 @@ export const api = {
   getOrder,
   updateOrderStatus,
   buyAgain,
+  // 制度C：零售履约 / 售后 / 通知
+  applyAfterSale,
+  submitAfterSaleReturn,
+  cancelAfterSaleRequest,
+  getFulfillmentOrders,
+  shipOrder,
+  decideAfterSale,
+  confirmAfterSaleReturn,
+  markOrderProductionReady,
+  listMyNotifications,
+  markNotificationsRead,
+  // 激励纠偏 §1.1 / §1.2 / B3
+  runAfterSaleSlaScan,
+  getMerchantReputation,
+  acknowledgeMerchantWarning,
+  getMerchantServiceSummary,
+  getRefundRollbackSummary,
   toPublicUser,
 };
 

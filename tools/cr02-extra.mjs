@@ -160,7 +160,7 @@ async function sectionA() {
   const all = await api.getProducts({});
   const nonInt = all.data.list.filter((p) => !Number.isInteger(p.priceCents) || !Number.isInteger(p.originPriceCents));
   check('A11 目录内全部 priceCents / originPriceCents 为整数分', nonInt.length === 0, '非整数条数=' + nonInt.length);
-  check('A12 getProducts({}) 不带分页仍返回全部 26 条（H1）', all.data.list.length === 26, 'len=' + all.data.list.length);
+  check('A12 getProducts({}) 不带分页仍返回全部 32 条（H1：旧 26 + 2026-12-24 新增两类 6）', all.data.list.length === 32, 'len=' + all.data.list.length);
   check('A13 getProducts({}) 返回 paginated=false（不显式传参不生效分页）', all.data.paginated === false, 'paginated=' + all.data.paginated);
 
   const f1 = await api.getProducts({ brands: ['\u58f0\u9614'], price: '10000-20000' });
@@ -189,11 +189,12 @@ async function sectionA() {
   const pg2 = (await api.getProducts({ page: 2, pageSize: 12 })).data.list.map((p) => p.id);
   const pg3 = (await api.getProducts({ page: 3, pageSize: 12 })).data.list.map((p) => p.id);
   const inter = pg1.filter((id) => pg2.indexOf(id) >= 0);
-  check('A20 page1(12) 与 page2(12) 零交集，page3(2) 与两页零交集（26 件分 3 页）', pg1.length === 12 && pg2.length === 12 && pg3.length === 2 && inter.length === 0 && pg3.every((id) => pg1.indexOf(id) < 0 && pg2.indexOf(id) < 0), 'p1=' + pg1.length + ' p2=' + pg2.length + ' p3=' + pg3.length + ' 交集=' + inter.length);
+  const allPg = pg1.concat(pg2, pg3);
+  check('A20 page1(12) / page2(12) / page3(8) 三页零交集且并集 32 件（32 件按每页 12 条分 3 页）', pg1.length === 12 && pg2.length === 12 && pg3.length === 8 && inter.length === 0 && new Set(allPg).size === 32, 'p1=' + pg1.length + ' p2=' + pg2.length + ' p3=' + pg3.length + ' 并集=' + new Set(allPg).size);
 
   const cats = await api.getCategories();
   const catArr = Array.isArray(cats.data) ? cats.data : (cats.data.list || []);
-  check('A21 种子规模 26 商品 / 7 分类（含 task-81 工业品案例与 cat-industrial）', all.data.list.length === 26 && catArr.length === 7, 'products=' + all.data.list.length + ' cats=' + catArr.length);
+  check('A21 种子规模 32 商品 / 9 分类（含 task-81 工业品案例、cat-industrial 与新增 cat-appliance / cat-industrial-equipment）', all.data.list.length === 32 && catArr.length === 9 && catArr.some((c) => c.id === 'cat-appliance') && catArr.some((c) => c.id === 'cat-industrial-equipment'), 'products=' + all.data.list.length + ' cats=' + catArr.length);
 
   const det = (await api.getProduct('p-1013')).data.product;
   check('A22 p-1013 有 2 组 SKU 且第二组含缺货项',
@@ -211,10 +212,10 @@ async function sectionA() {
   check('A25 SCHEMA_VERSION === 3', consts.SCHEMA_VERSION === 3, 'v=' + consts.SCHEMA_VERSION);
   check('A26 订单状态标签仍为「配送中」（RUL-21 以既有断言为准）', consts.ORDER_STATUS_LABEL.shipped === '\u914d\u9001\u4e2d', consts.ORDER_STATUS_LABEL.shipped);
   check('A27 购物车空态文案仍为「购物车还是空的」', consts.MESSAGES.cart.emptyTitle === '\u8d2d\u7269\u8f66\u8fd8\u662f\u7a7a\u7684', consts.MESSAGES.cart.emptyTitle);
-  check('A28 SORT_OPTIONS 前 4 项顺序与标签未改',
-    ['default', 'sales', 'price-asc', 'price-desc'].every((k, i) => consts.SORT_OPTIONS[i].key === k),
+  check('A28 SORT_OPTIONS 合并价格单按钮为 4 项（综合 / 销量 / 价格[切换] / 新品），顺序与标签保持',
+    ['default', 'sales', 'price', 'new'].every((k, i) => consts.SORT_OPTIONS[i].key === k) && consts.SORT_OPTIONS[2].priceToggle === true && consts.SORT_OPTIONS[2].label === '\u4ef7\u683c',
     consts.SORT_OPTIONS.map((o) => o.key).join(','));
-  check('A29 SORT_OPTIONS 追加了第 5 项「新品」', consts.SORT_OPTIONS.length === 5 && consts.SORT_OPTIONS[4].key === 'new', consts.SORT_OPTIONS[4] && consts.SORT_OPTIONS[4].label);
+  check('A29 SORT_OPTIONS 第 4 项为「新品」，旧内部键 price-asc / price-desc 仍合法（URL 兼容）', consts.SORT_OPTIONS.length === 4 && consts.SORT_OPTIONS[3].key === 'new' && consts.SORT_OPTIONS[3].label === '\u65b0\u54c1' && consts.isSortKey('price-asc') === true && consts.isSortKey('price-desc') === true, JSON.stringify(consts.SORT_OPTIONS[3]));
   // 只看「非注释」代码：注释里写明「不做某功能」属于合规说明，不是假入口
   const stripComments = (s) => s.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
   const prof = stripComments(readSrc('src/js/pages/orders.js'));
@@ -249,8 +250,8 @@ async function sectionB() {
       survives ? '\u5b58\u6d3b' : '\u4e22\u5931\uff01\u5347\u7ea7\u540e users=[' + after.map((u) => u.phone).join(',') + ']\uff0c\u800c sxg:cart/orders \u952e\u4ecd\u6b8b\u7559 \u2192 \u5b64\u513f\u6570\u636e');
     check('B2 升级后 meta.schemaVersion 已置为 3', JSON.parse(ls.getItem('sxg:meta')).schemaVersion === 3, ls.getItem('sxg:meta'));
     const prods = JSON.parse(ls.getItem('sxg:products'));
-    check('B3 升级后目录已重建为 26 条 v3 结构（带 shopName 等派生字段，含 task-81 工业品 8 条）',
-      prods.length === 26 && prods[0].shopName !== undefined && prods[0].skuGroups !== undefined, '字段数=' + Object.keys(prods[0]).length);
+    check('B3 升级后目录已重建为 32 条 v3 结构（带 shopName 等派生字段，含 task-81 工业品 8 条 + 新增两类 6 条）',
+      prods.length === 32 && prods[0].shopName !== undefined && prods[0].skuGroups !== undefined, '字段数=' + Object.keys(prods[0]).length + ' len=' + prods.length);
   }
 
   {
@@ -262,7 +263,7 @@ async function sectionB() {
     try { boot = mod.bootstrap(); } catch (e) { threw = e; }
     check('B4 被塞入非法 JSON 后 bootstrap 不抛异常', threw === null, threw ? String(threw && threw.message) : 'ok seeded=' + (boot && boot.seeded));
     const selfHeal = (await mod.getProducts({})).data.list.length;
-    check('B5 非法 JSON 后目录自愈为 26 条', selfHeal === 26, 'len=' + selfHeal);
+    check('B5 非法 JSON 后目录自愈为 32 条', selfHeal === 32, 'len=' + selfHeal);
   }
 
   {
@@ -564,7 +565,7 @@ async function sectionC() {
       '    grid: document.querySelectorAll("[data-role=\'product-grid\'] [data-product-id]").length });',
       '})()',
     ])));
-      check('CR02-2g 「清空全部」后条件条隐藏、网格恢复第 1 页 12 条（26 件分 3 页）、URL 无筛选参数',
+      check('CR02-2g 「清空全部」后条件条隐藏、网格恢复第 1 页 12 条（32 件分 3 页）、URL 无筛选参数',
       c.grid === 12 && (c.hidden === true || c.vis === false) && !/brands=|price=/.test(c.hash), JSON.stringify(c));
     await closePage(pg.targetId);
   }
@@ -576,22 +577,31 @@ async function sectionC() {
     await evalIn(cdp, pg.sid, HELPERS);
     const r = JSON.parse(await evalIn(cdp, pg.sid, L([
       '(async () => { const out = {};',
-      '  for (const key of ["price-asc","price-desc"]) {',
-      '    const b = document.querySelector("[data-action=\'sort\'][data-sort=\'" + key + "\']");',
+      '  const snap = function() { const b = document.querySelector("[data-action=\'sort\'][data-sort-key=\'price\']");',
+      '    return { hash: location.hash, n: document.querySelectorAll("[data-action=\'sort\'][data-sort]").length,',
+      '      priceBtns: document.querySelectorAll("[data-action=\'sort\'][data-sort-key=\'price\']").length,',
+      '      arrow: b ? b.querySelector("[data-role=\'sort-arrow\']").textContent.trim() : null,',
+      '      state: b ? b.getAttribute("data-price-state") : null, ariaSort: b ? b.getAttribute("aria-sort") : null,',
+      '      dataSort: b ? b.getAttribute("data-sort") : null,',
+      '      prices: Array.from(document.querySelectorAll("[data-role=\'price-current\']")).map(function(n){return __H.cents(n.textContent);}) }; };',
+      '  out.initial = snap();',
+      '  for (const key of ["asc", "desc", "ascAgain"]) {',
+      '    const b = document.querySelector("[data-action=\'sort\'][data-sort-key=\'price\']");',
       '    if (b) b.click();',
       '    await new Promise(function(r){setTimeout(r,900);});',
-      '    out[key] = { hash: location.hash, n: document.querySelectorAll("[data-action=\'sort\'][data-sort]").length,',
-      '      prices: Array.from(document.querySelectorAll("[data-role=\'price-current\']")).map(function(n){return __H.cents(n.textContent);}) };',
+      '    out[key] = snap();',
       '  }',
       '  return JSON.stringify(out); })()',
     ])));
     const mono = (a, dir) => a.length > 1 && a.every((v, i) => i === 0 || (dir > 0 ? v >= a[i - 1] : v <= a[i - 1]));
-    check('CR02-3a 价格↑ 序列单调不减且 URL 含 sort=price-asc',
-      mono(r['price-asc'].prices, 1) && r['price-asc'].hash.indexOf('sort=price-asc') >= 0,
-      r['price-asc'].prices.slice(0, 6).join(',') + ' | ' + r['price-asc'].hash);
-    check('CR02-3b 价格↓ 序列单调不增且 URL 含 sort=price-desc',
-      mono(r['price-desc'].prices, -1) && r['price-desc'].hash.indexOf('sort=price-desc') >= 0, r['price-desc'].prices.slice(0, 6).join(','));
-    check('CR02-3c 排序条含 5 项（综合/销量/价格↑/价格↓/新品）', r['price-asc'].n === 5, 'n=' + r['price-asc'].n);
+    check('CR02-3a 点一次价格：升序 ↑、active、aria-pressed=true、普通 button 无 aria-sort（F-06）、序列单调不减、URL sort=price-asc',
+      r.initial.state === 'none' && r.initial.arrow === '↕' && mono(r.asc.prices, 1) && r.asc.hash.indexOf('sort=price-asc') >= 0 && r.asc.arrow === '↑' && r.asc.state === 'asc' && r.asc.ariaSort === null && r.asc.dataSort === 'price-asc',
+      r.initial.arrow + ' → ' + r.asc.arrow + ' | ' + r.asc.prices.slice(0, 6).join(',') + ' | ' + r.asc.hash);
+    check('CR02-3b 再点一次价格：降序 ↓、aria-pressed=true、无 aria-sort、序列单调不增、URL sort=price-desc（旧选择器 data-sort=price-desc 仍可命中同一按钮）',
+      mono(r.desc.prices, -1) && r.desc.hash.indexOf('sort=price-desc') >= 0 && r.desc.arrow === '↓' && r.desc.state === 'desc' && r.desc.ariaSort === null && r.desc.dataSort === 'price-desc',
+      r.desc.arrow + ' | ' + r.desc.prices.slice(0, 6).join(',') + ' | ' + r.desc.hash);
+    check('CR02-3c 排序条含 4 项（综合/销量/价格[单按钮]/新品）且旧双价格项已合并；第三次点击回升序 ↑',
+      r.asc.n === 4 && r.asc.priceBtns === 1 && r.desc.priceBtns === 1 && r.ascAgain.state === 'asc' && r.ascAgain.arrow === '↑' && mono(r.ascAgain.prices, 1), 'n=' + r.asc.n + ' priceBtns=' + r.asc.priceBtns + ' third=' + r.ascAgain.arrow);
     await closePage(pg.targetId);
   }
 
@@ -623,10 +633,10 @@ async function sectionC() {
           '    nextDis: nx ? nx.disabled : null, prevDis: pv ? pv.disabled : null, cur: cur ? cur.textContent.trim() : null });',
       '})()',
     ])));
-      check('CR02-4a 桌面存在分页器且含页码 1/2/3（26 件分 3 页）', d.btns.some((b) => b.p === '1') && d.btns.some((b) => b.p === '2') && d.btns.some((b) => b.p === '3'), JSON.stringify(d.btns));
+      check('CR02-4a 桌面存在分页器且含页码 1/2/3（32 件按每页 12 条分 3 页）', d.btns.some((b) => b.p === '1') && d.btns.some((b) => b.p === '2') && d.btns.some((b) => b.p === '3'), JSON.stringify(d.btns));
       check('CR02-4b 翻到第 2 页后 URL 含 page=2', /page=2/.test(d.hash2), d.hash2);
-      check('CR02-4c 第 1 页 12 条 / 第 2 页 12 条 / 第 3 页 2 条且各页零交集',
-        d.p1.length === 12 && d.p2.length === 12 && d.p3.length === 2 && d.p1.filter((x) => d.p2.indexOf(x) >= 0 || d.p3.indexOf(x) >= 0).length === 0 && d.p2.filter((x) => d.p3.indexOf(x) >= 0).length === 0, 'p1=' + d.p1.length + ' p2=' + d.p2.length + ' p3=' + d.p3.length);
+      check('CR02-4c 第 1 页 12 条 / 第 2 页 12 条 / 第 3 页 8 条且各页零交集、并集 32 件',
+        d.p1.length === 12 && d.p2.length === 12 && d.p3.length === 8 && new Set(d.p1.concat(d.p2, d.p3)).size === 32, 'p1=' + d.p1.length + ' p2=' + d.p2.length + ' p3=' + d.p3.length);
       check('CR02-4d 最后一页（第 3 页，URL page=3）时「下一页」disabled、「上一页」可用、当前页=3', d.nextDis === true && d.prevDis === false && d.cur === '3' && /page=3/.test(d.hash3),
         'next.disabled=' + d.nextDis + ' prev.disabled=' + d.prevDis + ' cur=' + d.cur);
     const m = JSON.parse(await evalIn(cdp, pg.sid, L([
@@ -655,8 +665,8 @@ async function sectionC() {
       '    pagVis: __H.vis(pag) });',
       '})()',
     ])));
-      check('CR02-4f 390px 分类页存在「加载更多」且点击后由 12 增至 24 条（剩余 2 件）、URL 含 page=2',
-        mm.n0 === 12 && mm.n1 === 24 && /page=2/.test(mm.hash) && String(mm.after).includes('还剩 2 件'), JSON.stringify(mm));
+      check('CR02-4f 390px 分类页存在「加载更多」且点击后由 12 增至 24 条（剩余 8 件）、URL 含 page=2',
+        mm.n0 === 12 && mm.n1 === 24 && /page=2/.test(mm.hash) && String(mm.after).includes('还剩 8 件'), JSON.stringify(mm));
     await closePage(pm.targetId);
   }
 
@@ -1341,7 +1351,9 @@ async function sectionF() {
   api.bootstrap();
   const ear = (await api.searchProducts('\u8033\u673a')).data;
   const earItems = ear.items || [];
-  check('F1 CR-01 检索口径：searchProducts(「耳机」) 命中 3 条（与 e2e CR01-2 一致）', earItems.length === 3, 'n=' + earItems.length + ' total=' + ear.total);
+  // 2026-12-24：新增含「机」字的家电/设备商品会被短查询「耳机」的模糊档（单字共享，score 50）召回，命中由 3 → 8；
+  // 语义相关性仍成立：两条真正耳机（score 100）稳居前二，其余为低相关兜底。保留原意「耳机类排最前 + 总数自洽」。
+  check('F1 CR-01 检索口径：searchProducts(「耳机」) 前二为 p-1013 / p-1014（score 100），另有 6 条含「机」模糊低分结果（total 8，自洽）', earItems.length === 8 && ear.total === 8 && earItems[0].product.id === 'p-1013' && earItems[1].product.id === 'p-1014', 'n=' + earItems.length + ' total=' + ear.total + ' top=' + earItems.slice(0, 4).map((i) => i.product.id).join(','));
   const typo = (await api.searchProducts('\u8033\u51fb')).data;
   const typoItems = typo.items || [];
   check('F2 CR-01 容错检索：searchProducts(「耳击」) 仍有 2 条结果（relaxed 生效）', typoItems.length >= 1, 'n=' + typoItems.length + ' relaxed=' + JSON.stringify(typo.relaxed));

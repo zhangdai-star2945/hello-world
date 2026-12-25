@@ -19,7 +19,7 @@ import { CAL_STATUS } from '../core/constants.js';
 import { cls, clear, h, on, qs, qsa } from '../core/dom.js';
 import { formatCents } from '../core/money.js';
 import { formatDayShort, formatHourMinute } from '../core/market.js';
-import { PLAN_STATUS, PLAN_STATUS_LABEL } from '../core/plan.js';
+import { CONSUMER_PROTECTION_GUARANTEES, PENDING_TTL_DAYS, PLAN_STATUS, PLAN_STATUS_LABEL, priceGuaranteeText } from '../core/plan.js';
 import planApi from '../api/plan-api.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
@@ -45,6 +45,7 @@ const OUTCOME_META = {
   updated: { label: '任务已更新', tone: 'brand' },
   deleted: { label: '任务已删除', tone: 'muted' },
   dismissed: { label: '已忽略', tone: 'muted' },
+  expired: { label: '待确认已过期', tone: 'warning' },
 };
 
 const CAL_STATUS_LABEL = {
@@ -149,7 +150,25 @@ export function render() {
     'div',
     { class: 'page__content plans-page', dataset: { role: 'plans-page' } },
     h('h1', { class: 'page__title' }, '定期购'),
-    h('p', { class: 'plans-page__intro' }, '按周期自动采购常购商品：条件满足后自动下单，或先生成待确认采购单。'),
+    h('p', { class: 'plans-page__intro' }, '按周期自动采购常购商品：推荐「无忧自动定期购」——无条件每周自动补货；自定义条件型计划条件不满足会跳过，不会补单。'),
+
+    // ⓪ 聚火购消费者保障（计划保价 / 预算硬保护 / 随时暂停取消 / 条件型计划说明 / 待确认有效期）
+    h(
+      'section',
+      { class: 'card consumer-protection', 'data-role': 'consumer-protection', 'aria-label': '聚火购消费者保障' },
+      h(
+        'div',
+        { class: 'section__head' },
+        h('h2', { class: 'section__title' }, '聚火购消费者保障'),
+        h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'create-unconditional-auto' }, '创建无忧自动定期购'),
+      ),
+      h('ul', { class: 'consumer-protection__list' },
+        CONSUMER_PROTECTION_GUARANTEES.map((text) => h('li', { class: 'consumer-protection__item' }, text))),
+      h('p', { class: 'consumer-protection__hint' },
+        '「无忧自动定期购」为推荐预设：无条件自动补货（不设价格/库存门槛）+ 每周 + 自动下单，单次预算与自动下单上限继续硬保护；可随时暂停 / 取消，未发货订单可申请售后退款。'),
+      h('p', { class: 'consumer-protection__hint', 'data-role': 'price-guarantee-policy' },
+        '显式保价字段：每张计划对象带 priceGuarantee = { policy: "catalog-cap-v1", maxUnitPriceCents: 当期目录/规格价, appliesTo: ["auto","confirm"], active: true, source: "consumer-protection", pricingRule: "min(market, catalog)" }；auto 自动下单与 confirm 待确认均享保价（成交单价取市场价与目录价的较低者；目录价不可得时回退市场价）。'),
+    ),
 
     // ① 计划时钟
     h(
@@ -273,6 +292,7 @@ export function mount(el, params = {}, ctx = {}) {
   let overview = null;
   let plans = [];
   let pending = [];
+  let expiredPending = [];
   let logs = [];
   let calendar = [];
   let selectedDay = '';
@@ -305,7 +325,7 @@ export function mount(el, params = {}, ctx = {}) {
     if (!pendingListEl) return;
     clear(pendingListEl);
     if (pendingCountEl) pendingCountEl.textContent = pending.length ? pending.length + ' 张' : '';
-    if (!pending.length) {
+    if (!pending.length && !expiredPending.length) {
       pendingListEl.appendChild(
         h(
           'li',
@@ -319,11 +339,17 @@ export function mount(el, params = {}, ctx = {}) {
       );
       return;
     }
-    for (const item of pending) {
-      pendingListEl.appendChild(
-        h(
+    const nowTs = Number(overview && overview.clock && overview.clock.nowTs) || Date.now();
+    const ttlDays = Number(overview && overview.pendingTtlDays) || PENDING_TTL_DAYS;
+    const pendingCard = (item, isExpired) => {
+      const expiresAt = Number(item.expiresAt) || ((Number(item.createdAt) || Number(item.at) || nowTs) + ttlDays * 86400000);
+      const remainDays = Math.max(0, Math.ceil((expiresAt - nowTs) / 86400000));
+      const expiryText = isExpired
+        ? '已过期：超过 ' + ttlDays + ' 天未确认，已自动失效，不再可确认下单'
+        : '请在 ' + formatDayShort(expiresAt) + ' 前确认（剩余约 ' + remainDays + ' 天），过期自动失效、不再下单';
+      return h(
           'article',
-          { class: 'pending-card', dataset: { id: item.id } },
+          { class: cls('pending-card', isExpired && 'pending-card--expired'), dataset: { id: item.id, status: isExpired ? 'expired' : 'open' } },
           h(
             'div',
             { class: 'pending-card__head' },
@@ -338,16 +364,32 @@ export function mount(el, params = {}, ctx = {}) {
             h('span', { class: 'pending-card__amount' }, formatCents(item.totalCents)),
           ),
           h('p', { class: 'pending-card__meta' }, '数量 × ' + item.qty + ' · 单价 ' + formatCents(item.unitPriceCents)),
+          item.priceProtected
+            ? h('p', { class: 'pending-card__protected', 'data-role': 'pending-price-protected' }, '计划保价：市场价 ' + formatCents(item.marketPriceCents) + ' → 按目录价 ' + formatCents(item.unitPriceCents) + ' 成交')
+            : null,
+          h('p', { class: cls('pending-card__expiry', isExpired && 'is-expired'), 'data-role': 'pending-expiry' }, expiryText),
           h('p', { class: 'pending-card__reason' }, '触发原因：' + (item.reason || '—')),
           renderConditionList(item.matchedSummary, 'pending-card__conds'),
-          h(
-            'footer',
-            { class: 'pending-card__actions' },
-            h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'confirm-pending', 'data-id': item.id }, '确认下单'),
-            h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'dismiss-pending', 'data-id': item.id }, '忽略'),
-          ),
-        ),
+          isExpired
+            ? h('footer', { class: 'pending-card__actions' },
+                h('span', { class: 'tag tag--warning pending-card__expired-tag' }, '已过期 · 不可确认下单'))
+            : h(
+                'footer',
+                { class: 'pending-card__actions' },
+                h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'confirm-pending', 'data-id': item.id }, '确认下单'),
+                h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'dismiss-pending', 'data-id': item.id }, '忽略'),
+              ),
       );
+    };
+    if (!pending.length) {
+      pendingListEl.appendChild(h('li', { class: 'plans-pending__empty' }, '暂无待确认采购单；以下为已过期失效的记录：'));
+    }
+    for (const item of pending) {
+      pendingListEl.appendChild(pendingCard(item, false));
+    }
+    if (expiredPending.length) {
+      pendingListEl.appendChild(h('li', { class: 'plans-pending__expired-head', 'data-role': 'expired-pending-heading' }, '已过期失效（不再可确认下单）· ' + expiredPending.length + ' 张'));
+      for (const item of expiredPending) pendingListEl.appendChild(pendingCard(item, true));
     }
   };
 
@@ -449,6 +491,14 @@ export function mount(el, params = {}, ctx = {}) {
 
   const renderPlanCard = (plan, index) => {
     const market = plan.market || null;
+    // V2-R6：显式保价字段（API 读取已动态派生；旧计划缺字段由 planView 派生，此处再兜底展示）
+    const guarantee = plan.priceGuarantee && typeof plan.priceGuarantee === 'object' ? plan.priceGuarantee : null;
+    const guaranteeMax = guarantee && guarantee.maxUnitPriceCents !== null && guarantee.maxUnitPriceCents !== undefined && Number.isFinite(Number(guarantee.maxUnitPriceCents)) ? String(Math.round(Number(guarantee.maxUnitPriceCents))) : '';
+    const guaranteeBadge = h(
+      'span',
+      { class: 'tag tag--success plan-card__guarantee', 'data-role': 'plan-price-guarantee', 'data-policy': guarantee ? String(guarantee.policy || '') : '', 'data-max-unit-cents': guaranteeMax, 'data-active': guarantee ? (guarantee.active === true ? 'true' : 'false') : '' },
+      guarantee ? priceGuaranteeText(guarantee) + (guarantee.active === false ? '（未生效）' : '') : '保价：≤目录价',
+    );
     const status = plan.status || PLAN_STATUS.active;
     const actionText = plan.action === 'auto' ? '自动下单' : '待确认';
     const lastMessage = plan.lastLog ? plan.lastLog.message : '暂无执行记录';
@@ -473,6 +523,7 @@ export function mount(el, params = {}, ctx = {}) {
           h('p', { class: 'plan-card__spec' }, ((plan.product && plan.product.specLabel) || '默认规格') + ' · 每次 ' + plan.qty + ' 件'),
         ),
         h('span', { class: cls('tag', 'tag--' + (STATUS_TONE[status] || 'muted'), 'plan-card__status') }, PLAN_STATUS_LABEL[status] || status),
+        guaranteeBadge,
       ),
       h(
         'dl',
@@ -494,6 +545,9 @@ export function mount(el, params = {}, ctx = {}) {
         market
           ? [
               h('span', { class: 'plan-card__price' }, '到手价 ' + formatCents(market.priceCents)),
+              market.priceProtected
+                ? h('span', { class: 'plan-card__protected', 'data-role': 'plan-price-protected' }, '计划保价：市场价 ' + formatCents(market.marketPriceCents) + ' 高于目录价，按目录价 ' + formatCents(market.priceCents) + ' 成交')
+                : h('span', { class: 'plan-card__protected', 'data-role': 'plan-price-protected' }, '计划保价：成交价不高于当期目录价 ' + formatCents(market.listPriceCents) + '，市场更低价照常享受'),
               deltaText ? h('span', { class: 'plan-card__delta' }, deltaText) : null,
               h('span', { class: cls('plan-card__stock', market.inStock ? 'is-in' : 'is-out') }, market.inStock ? '库存 ' + market.stock + ' 件' : '暂时缺货'),
               h('span', { class: 'plan-card__reviews' }, '评价 ' + market.reviewCount + ' 条 · 好评率 ' + market.rating + '%'),
@@ -505,7 +559,7 @@ export function mount(el, params = {}, ctx = {}) {
         'div',
         { class: cls('plan-card__eval', plan.evaluated && plan.evaluated.ok ? 'is-ok' : 'is-fail') },
         h('p', { class: 'plan-card__eval-title' }, plan.evaluated && plan.evaluated.ok ? '条件已满足' : '条件未满足'),
-        h('p', { class: 'plan-card__eval-text' }, (plan.evaluated && plan.evaluated.matchedText) || ''),
+        h('p', { class: 'plan-card__eval-text' }, ((plan.evaluated && plan.evaluated.matchedText) || '') + (plan.conditions && plan.conditions.mode === 'none' ? '；无条件自动补货：到点直接采购' : '；条件型计划：条件不满足会跳过本次，不会补单')),
       ),
       renderConditionList(plan.evaluated && plan.evaluated.results, 'plan-card__conds'),
       h(
@@ -586,6 +640,7 @@ export function mount(el, params = {}, ctx = {}) {
     overview = result.data;
     plans = Array.isArray(overview.plans) ? overview.plans : [];
     pending = Array.isArray(overview.pending) ? overview.pending : [];
+    expiredPending = Array.isArray(overview.expiredPending) ? overview.expiredPending : [];
     logs = Array.isArray(overview.logs) ? overview.logs : [];
     calendar = Array.isArray(overview.calendar) ? overview.calendar : [];
     if (selectedDay && !calendar.some((item) => String(item.day) === String(selectedDay))) selectedDay = '';
@@ -678,6 +733,7 @@ export function mount(el, params = {}, ctx = {}) {
       if (disposed) return;
       if (!result.ok) {
         toast.error(result.error.message);
+        await load();
         return;
       }
       toast.success('已生成订单 ' + (result.data.order ? result.data.order.id : ''));
@@ -690,6 +746,7 @@ export function mount(el, params = {}, ctx = {}) {
       if (disposed) return;
       if (!result.ok) {
         toast.error(result.error.message);
+        await load();
         return;
       }
       toast.info('已忽略这张待确认采购单');
@@ -724,6 +781,7 @@ export function mount(el, params = {}, ctx = {}) {
       if (!target || !target.closest) return undefined;
 
       if (target.closest('[data-action="new-plan"]')) return navigate('#/plans/edit');
+      if (target.closest('[data-action="create-unconditional-auto"]')) return navigate('#/plans/edit?preset=unconditional-auto');
       if (target.closest('[data-action="reload"]')) return load();
       if (target.closest('[data-action="advance-day"]')) return advance(1);
       if (target.closest('[data-action="advance-week"]')) return advance(7);

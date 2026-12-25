@@ -10,6 +10,7 @@
 import { DEMAND_LIMITS, DEMAND_STATUS_LABEL, DEMAND_PRODUCT_ORIGIN, DEMAND_PRODUCT_STATUS, SELLER_TYPE_ENTERPRISE, acceptedProposalOf } from '../core/demand-bounty.js';
 import { complianceAutoCheck } from '../core/demand-compliance.js';
 import { certIsExpired, formatCertDate, normalizeCert } from '../core/domain.js';
+import { sanitizeListingImages } from '../core/listing-media.js';
 import { categoriesOf, categoryNameOf, nowTs } from './bounty-store.js';
 
 /**
@@ -64,6 +65,10 @@ export function buildDemandProductRecord(demand, claim, draft, options = {}) {
     // —— 现有商品模型是对象扩展，直接容纳，无需改 schema ——
     sellerType: SELLER_TYPE_ENTERPRISE,
     sellerId: claim.supplierId,
+    sellerName: String(claim.supplierName || ''),
+    // 企业上架声明与本地图片（含税不改变价格数值/不重算税费；图片仅本机 dataURL，不入云）
+    taxIncluded: draft.taxIncluded === true,
+    images: sanitizeListingImages(draft.images),
     origin: DEMAND_PRODUCT_ORIGIN,
     demandId: demand.id,
     demandTitle: demand.title,
@@ -133,6 +138,10 @@ export function productView(product, now) {
     categoryId: product.categoryId,
     categoryName: categoryNameOf(categoriesOf(), product.categoryId),
     priceCents: Number(product.priceCents) || 0,
+    taxIncluded: typeof product.taxIncluded === 'boolean' ? product.taxIncluded : null,
+    images: Array.isArray(product.images) ? product.images.filter(Boolean).slice() : [],
+    sellerId: product.sellerId || '',
+    sellerName: product.sellerName || '',
     stock: Math.max(0, Math.trunc(Number(product.stock) || 0)),
     status: product.status || DEMAND_PRODUCT_STATUS.pendingCert,
     statusLabel: DEMAND_STATUS_LABEL[product.status] || product.status || '',

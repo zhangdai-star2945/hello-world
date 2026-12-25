@@ -539,6 +539,8 @@
 
   .category-search {
     margin-left: calc(var(--sidebar-w) + var(--space-6));
+    /* 2026-12-24 修复：width:100% + margin-left 会把搜索框撑出主列 244px（body scrollWidth 1445 > 1280，scrollIntoView 时整页横移） */
+    width: auto;
   }
 
   .catalog-layout {

@@ -8,6 +8,7 @@ import toast from '../components/toast.js';
 import { currentUser } from '../api/bounty-store.js';
 import * as pl from '../api/plan-listing-api.js';
 import { nowMs } from '../governance/clock.js';
+import { taxIncludedLabel, taxIncludedTone } from '../core/listing-media.js';
 
 const yuan = pl.yuan;
 const pct = (bp) => (Number(bp || 0) / 100).toFixed(bp % 100 === 0 ? 0 : 1) + '%';
@@ -97,6 +98,7 @@ export function mountPlanListingProduct(el, productId, ctx = {}) {
           h('span', { class: 'tag tag--info', 'data-role': 'pl-status-label' }, listing.statusLabel)),
         h('h1', { class: 'section__title', 'data-role': 'pl-title' }, listing.title),
         listing.description ? h('p', { class: 'demand-page__hint' }, listing.description) : null,
+        (Array.isArray(listing.images) && listing.images.length) ? h('div', { class: 'pl-detail-media', 'data-role': 'pl-detail-images' }, ...listing.images.map((src, index) => h('img', { src, alt: listing.title + ' 商品图片 ' + (index + 1), loading: 'lazy' }))) : null,
         h('p', { class: 'demand-card__meta' }, '分类：' + listing.categoryName + ' · 规格：' + listing.specLabel + ' · 单位：' + listing.unit + (listing.expectedLaunchDate ? ' · 预计上架日：' + fmtDate(listing.expectedLaunchDate) : '')),
         preLaunch ? h('p', { class: 'pl-block-note', 'data-role': 'pl-not-onsale-note' }, '未发售：当前不可加入购物车 / 不可直接下单；请通过投票与预定（演示定金）表达采购意愿。') : null,
         listing.status === 'on-sale' ? h('p', { class: 'pl-block-note pl-block-note--ok' }, '已上架正式发售：上架价 ' + yuan(listing.launchPriceCents) + '（预计上架价 ' + yuan(listing.plannedPriceCents) + '）' + (listing.launchPriceCents !== listing.plannedPriceCents ? '；' + (listing.launchPriceCents > listing.plannedPriceCents ? '上架价高于预估价，预定按上架价转单，用户按上架价支付（不另行补收/不退差）' : '上架价低于预估价，商家少收差额由平台以免费服务额度补给商家（演示）') : '') + '。本演示暂不接真实支付/发货。') : null),
@@ -108,6 +110,9 @@ export function mountPlanListingProduct(el, productId, ctx = {}) {
           h('div', { class: 'pl-money' }, h('span', { class: 'pl-money__label' }, '预估毛利率'), h('strong', { class: 'pl-money__value', 'data-role': 'pl-margin' }, (listing.marginBp / 100).toFixed(2) + '%' + (listing.essential ? '（必需品上限 15%）' : '（非必需仅记录/展示）'))),
           h('div', { class: 'pl-money' }, h('span', { class: 'pl-money__label' }, '定金比例'), h('strong', { class: 'pl-money__value', 'data-role': 'pl-rate' }, pct(listing.depositRateBp)))),
         listing.status === 'on-sale' && listing.launchPriceCents !== null ? h('p', { class: 'demand-card__meta', 'data-role': 'pl-launch-price' }, '实际上架价：' + yuan(listing.launchPriceCents)) : null,
+        h('p', { class: 'demand-card__meta', 'data-role': 'pl-detail-tax' }, '含税声明：',
+          h('span', { class: 'tax-tag tax-tag--' + taxIncludedTone(listing.taxIncluded), 'data-role': 'pl-tax-tag', dataset: { tax: listing.taxIncluded === true ? 'included' : listing.taxIncluded === false ? 'excluded' : 'unmarked' } }, taxIncludedLabel(listing.taxIncluded)),
+          '（仅商家声明与展示，不改变价格/不重算税费；旧记录未标注）'),
         h('p', { class: 'demand-card__meta', 'data-role': 'pl-cost-proof' }, '成本凭证说明：' + (listing.costProof ? listing.costProof : '（商家未提供，成本为自报数据）') + (listing.costVerified ? ' ｜ 已核验（演示审核' + (listing.costVerifiedByName ? '：' + listing.costVerifiedByName : '') + '，' + fmtTime(listing.costVerifiedAt) + '；非真实凭证/抽检）' : ' ｜ 待核验（仅商家自报，未经真实凭证核验）')),
         h('p', { class: 'demand-page__hint' }, '公开声明：预计上架价与预估成本均为商家填写并公开显示的演示数据；成本默认「自报待核验」，标记「已核验（演示）」也仅为本机演示审核，不代表真实发票/凭证/抽检核验。必需品预估毛利率按治理层 Q3 B ≤15% 校验，非必需品只记录/展示；补贴仅非必需（必需品不补贴）、单笔 15% 上限且受月度平台预算 ¥5,000 / 单商家 ¥1,000 限制。')),
       h('section', { class: 'card', 'data-role': 'pl-progress-card' },

@@ -29,7 +29,7 @@ import {
   normalizeFilterValue,
 } from '../core/constants.js';
 import { FACET_LIMITS, composeFacetPanel } from '../core/facet-standards.js';
-import { h, on, focusFirst } from '../core/dom.js';
+import { h, on, clear, focusFirst } from '../core/dom.js';
 
 let instanceSeq = 0;
 let lockedOverflow = null;
@@ -37,6 +37,49 @@ let lockedOverflow = null;
 /** 国标基础号（去掉 -YYYY）：`GB 2762-2022` → `GB 2762`（与 matchesStandardSelection 同口径） */
 function standardBase(value) {
   return String(value === undefined || value === null ? '' : value).trim().replace(/-\d{4}$/, '');
+}
+
+/**
+ * 国标二级界面 · 一级「标准族」分组（2026-12-24 用户要求：不要一次平铺全部国标号）
+ * 纯按标准号前缀派生（稳定、可解释、新增商品自动归组；空组不显示）：
+ *   GB 强制标准 / GB/T 推荐标准 / GB/Z 指导标准 / 行业标准（SB/T · QB/T · NY/T · JB/T · HJ）/ 其他标准
+ */
+export const STANDARD_FAMILIES = [
+  { id: 'gb', label: 'GB 强制标准', hint: '强制性国家标准', pattern: /^GB / },
+  { id: 'gb-t', label: 'GB/T 推荐标准', hint: '推荐性国家标准', pattern: /^GB\/T / },
+  { id: 'gb-z', label: 'GB/Z 指导标准', hint: '国家标准化指导性技术文件', pattern: /^GB\/Z / },
+  { id: 'industry', label: '行业标准', hint: 'SB/T · QB/T · NY/T · JB/T · HJ', pattern: /^(SB\/T|QB\/T|NY\/T|JB\/T|HJ) / },
+  { id: 'other', label: '其他标准', hint: '其他标准号', pattern: /.*/ },
+];
+
+/** 单个国标号 → 标准族 id（大写归一后按前缀匹配；无法识别归 other） */
+export function standardFamilyOf(value) {
+  const text = String(value === undefined || value === null ? '' : value).trim().toUpperCase();
+  for (const family of STANDARD_FAMILIES) {
+    if (family.id !== 'other' && family.pattern.test(text)) return family.id;
+  }
+  return 'other';
+}
+
+/**
+ * 国标 facet 值 → 一级分组（空组剔除；组内保持后端给出的顺序）
+ * @param {Array<string|{value:string,label?:string,count?:number,disabled?:boolean}>} values
+ * @returns {Array<{id:string,label:string,hint:string,values:Array<object>}>}
+ */
+export function groupStandards(values) {
+  const buckets = new Map(STANDARD_FAMILIES.map((family) => [family.id, []]));
+  for (const item of Array.isArray(values) ? values : []) {
+    const raw = typeof item === 'string' ? item : item && (item.value || item.label);
+    if (!raw) continue;
+    const entry = typeof item === 'string' ? { value: String(raw), label: String(raw) } : { ...item };
+    buckets.get(standardFamilyOf(entry.value || raw)).push(entry);
+  }
+  return STANDARD_FAMILIES.filter((family) => buckets.get(family.id).length > 0).map((family) => ({
+    id: family.id,
+    label: family.label,
+    hint: family.hint,
+    values: buckets.get(family.id),
+  }));
 }
 
 /**
@@ -73,7 +116,9 @@ export function flattenFacets(facets) {
  *     再按 FACET_LIMITS.maxFacetsPerCategory 一次性切分为 primary / more。
  *
  * @param {object} facets computeFacets 的返回
- * @param {{ identity?:'consumer'|'business', categoryId?:string, limits?:object }} options
+ * @param {{ identity?:'consumer'|'business', categoryId?:string, limits?:object, alwaysLevel2?:boolean, standardsFirst?:boolean }} options
+ *   alwaysLevel2 → 首页「全部商品」也要展示二级 facet（不要求先选大类）；
+ *   standardsFirst → 首页筛选抽屉把国标置顶展开（不改变真实身份 identity 回传）。
  * @returns {{ level2Visible:boolean, identity:string, primary:Array<object>, more:Array<object>, limits:object }}
  */
 export function composeFacetSections(facets, options = {}) {
@@ -96,7 +141,7 @@ export function composeFacetSections(facets, options = {}) {
       coverage: 1,
       values: group.values || [],
     })),
-    identity,
+    identity: options.standardsFirst === true ? 'business' : identity,
     categorySelected,
     limits,
   });
@@ -140,7 +185,7 @@ export function composeFacetSections(facets, options = {}) {
       more.push(section);
     }
   }
-  return { level2Visible: categorySelected, identity, primary, more, limits };
+  return { level2Visible: categorySelected || options.alwaysLevel2 === true, identity, primary, more, limits };
 }
 
 /** 命中数文案（0 也照实显示，选中项不做禁用） */
@@ -190,6 +235,8 @@ function build(props) {
     hidden = false,
     applyHidden = null,
     titleId = '',
+    showAllFacets = false,
+    standardsFirst = false,
   } = props;
   const current = normalizeFilterValue(value);
   const source = facets && typeof facets === 'object' ? facets : {};
@@ -197,27 +244,15 @@ function build(props) {
   const isSheet = mode === 'sheet';
   const currentCategory = String(categoryId || '');
   const selectedStandards = Array.isArray(current.standards) ? current.standards.slice() : [];
+  // 国标草稿（当前面板的权威状态；二级界面只渲染当前标准族，未展开组的已选项据此保留）
+  let chosenStandards = selectedStandards.slice();
   instanceSeq += 1;
   const seq = instanceSeq;
   const radioName = 'filter-price-' + seq;
   const headingId = titleId || 'filter-panel-title-' + seq;
   const offs = [];
 
-  const readStandards = () => {
-    const group = root.querySelector('[data-facet-group="standard"]');
-    if (!group) return selectedStandards.slice();
-    const rendered = Array.from(group.querySelectorAll('[data-action="filter-standard"]')).map((input) => input.getAttribute('data-standard'));
-    const checked = Array.from(group.querySelectorAll('[data-action="filter-standard"]'))
-      .filter((input) => input.checked)
-      .map((input) => input.getAttribute('data-standard'));
-    // 已选但当前大类 facet 里没有的值（例如切换大类后旧国标仍生效）不能因为「没渲染」被悄悄丢掉
-    const kept = selectedStandards.filter((item) => rendered.indexOf(item) < 0);
-    const merged = [];
-    for (const item of kept.concat(checked)) {
-      if (item && merged.indexOf(item) < 0) merged.push(item);
-    }
-    return merged;
-  };
+  const readStandards = () => chosenStandards.slice();
 
   const readParams = () => {
     const out = {};
@@ -434,27 +469,282 @@ function build(props) {
     service: facetGroup('service', MESSAGES.filter.service, capValues(tagNodes)),
   };
 
-  const sections = composeFacetSections(source, { identity, categoryId: currentCategory });
-  const isStandardChecked = (standardValue) =>
-    selectedStandards.some((item) => item === standardValue || standardBase(item) === standardBase(standardValue));
+  const sections = composeFacetSections(source, {
+    identity,
+    categoryId: currentCategory,
+    alwaysLevel2: showAllFacets === true,
+    standardsFirst: standardsFirst === true,
+  });
+
+  /* -------------------- 国标二级界面（一级标准族 → 二级具体标准号） -------------------- */
+  let stdRoot = null;
+  let stdValues = [];
+  let activeStdFamily = '';
+  let stdGroupsBox = null;
+  let stdFamilyBox = null;
+  let stdSelectedBox = null;
+
+  const stdLabelOf = (standardValue) => {
+    const found = stdValues.find((item) => item.value === standardValue);
+    return found && found.label ? found.label : standardValue;
+  };
+
+  const normalizeChosen = (values) => {
+    const out = [];
+    for (const item of selectedStandards) {
+      const match = values.find((option) => option.value === item || standardBase(option.value) === standardBase(item));
+      const value = match ? match.value : item;
+      if (value && out.indexOf(value) < 0) out.push(value);
+    }
+    return out;
+  };
+
+  const stdSelCountIn = (group) =>
+    chosenStandards.filter((value) => group.values.some((item) => item.value === value || standardBase(item.value) === standardBase(value))).length;
+
+  const setStdDomChecked = (value, checked) => {
+    if (!stdRoot) return;
+    for (const input of Array.from(stdRoot.querySelectorAll('input[data-action="filter-standard"]'))) {
+      if (input.getAttribute('data-standard') !== value) continue;
+      input.checked = checked;
+      const label = input.closest('.std-option');
+      if (label) label.classList.toggle('is-selected', checked);
+    }
+  };
+
+  const paintStdSelected = () => {
+    if (!stdSelectedBox) return;
+    clear(stdSelectedBox);
+    const n = chosenStandards.length;
+    stdSelectedBox.appendChild(
+      h('span', { class: 'std-filter__count', 'data-role': 'std-selected-count', 'aria-live': 'polite' }, '已选 ' + n),
+    );
+    stdSelectedBox.appendChild(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'std-filter__all' + (n === 0 ? ' is-active' : ''),
+          'data-action': 'std-clear',
+          'aria-pressed': n === 0 ? 'true' : 'false',
+          title: '不限国标（清除已选国标）',
+          onClick: () => clearStd(),
+        },
+        '全部',
+      ),
+    );
+    for (const value of chosenStandards) {
+      const label = stdLabelOf(value);
+      stdSelectedBox.appendChild(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'std-selected__chip',
+            'data-action': 'std-remove',
+            'data-standard': value,
+            'aria-label': '移除国标 ' + label,
+            title: '移除 ' + value,
+            onClick: (event) => {
+              event.preventDefault();
+              removeStd(value);
+            },
+          },
+          h('span', { class: 'std-selected__name' }, label),
+          h('span', { class: 'std-selected__x', 'aria-hidden': 'true' }, '×'),
+        ),
+      );
+    }
+  };
+
+  const paintStdGroups = () => {
+    if (!stdGroupsBox) return;
+    clear(stdGroupsBox);
+    for (const group of groupStandards(stdValues)) {
+      const selected = stdSelCountIn(group);
+      stdGroupsBox.appendChild(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'std-group' + (selected ? ' has-selected' : ''),
+            'data-action': 'std-open',
+            'data-std-family': group.id,
+            'aria-haspopup': 'true',
+            'aria-expanded': 'false',
+            title: group.hint,
+            onClick: () => openStdFamily(group.id),
+          },
+          h('span', { class: 'std-group__name' }, group.label),
+          h('span', { class: 'std-group__meta', 'data-role': 'std-group-meta', 'data-count': String(group.values.length) }, group.values.length + ' 项' + (selected ? ' · 已选 ' + selected : '')),
+          h('span', { class: 'std-group__chev', 'aria-hidden': 'true' }, '›'),
+        ),
+      );
+    }
+  };
+
+  const updateStdFamilyMeta = () => {
+    if (!stdFamilyBox || stdFamilyBox.hidden) return;
+    const meta = stdFamilyBox.querySelector('[data-role="std-family-meta"]');
+    const group = groupStandards(stdValues).find((entry) => entry.id === activeStdFamily);
+    if (!meta || !group) return;
+    meta.textContent = '本组已选 ' + stdSelCountIn(group) + ' / ' + group.values.length + ' 项';
+  };
+
+  const paintStdFamily = () => {
+    if (!stdFamilyBox) return;
+    clear(stdFamilyBox);
+    const group = groupStandards(stdValues).find((entry) => entry.id === activeStdFamily) || null;
+    if (!group) {
+      activeStdFamily = '';
+      stdFamilyBox.hidden = true;
+      if (stdGroupsBox) stdGroupsBox.hidden = false;
+      if (stdRoot) stdRoot.setAttribute('data-level', 'root');
+      return;
+    }
+    stdFamilyBox.hidden = false;
+    if (stdGroupsBox) stdGroupsBox.hidden = true;
+    stdFamilyBox.appendChild(
+      h(
+        'div',
+        { class: 'std-filter__family-head' },
+        h('button', { type: 'button', class: 'std-filter__back', 'data-action': 'std-back', onClick: () => backStdFamilies() }, '‹ 返回一级'),
+        h('span', { class: 'std-filter__family-title', 'data-role': 'std-family-title' }, group.label),
+        h('span', { class: 'std-filter__family-meta', 'data-role': 'std-family-meta' }, ''),
+      ),
+    );
+    const chips = group.values.map((item) => {
+      const checked = chosenStandards.indexOf(item.value) >= 0;
+      const entry = flat['std:' + item.value];
+      const disabled = entry ? entry.disabled === true && !checked : false;
+      return h(
+        'label',
+        {
+          class: 'std-option' + (checked ? ' is-selected' : ''),
+          dataset: { facet: 'std:' + item.value, standard: item.value },
+          title: Array.isArray(item.versions) && item.versions.length > 1 ? item.versions.join(' / ') : null,
+        },
+        h('input', {
+          type: 'checkbox',
+          class: 'std-option__input sr-only',
+          'data-action': 'filter-standard',
+          'data-standard': item.value,
+          checked: checked ? true : null,
+          disabled: disabled ? true : null,
+        }),
+        h('span', { class: 'std-option__check', 'aria-hidden': 'true' }, '✓'),
+        h('span', { class: 'std-option__name' }, item.label || item.value),
+        h('span', { class: 'std-option__count', 'data-role': 'facet-count', dataset: { facet: 'std:' + item.value } }, countText(entry)),
+      );
+    });
+    stdFamilyBox.appendChild(h('div', { class: 'std-filter__chips', 'data-role': 'std-chips' }, chips));
+    updateStdFamilyMeta();
+  };
+
+  const openStdFamily = (id) => {
+    activeStdFamily = id;
+    if (stdRoot) stdRoot.setAttribute('data-level', 'family');
+    paintStdGroups();
+    paintStdFamily();
+    const first = stdFamilyBox ? stdFamilyBox.querySelector('input[data-action="filter-standard"]') : null;
+    if (first && typeof first.focus === 'function') {
+      try {
+        first.focus({ preventScroll: true });
+      } catch (error) {
+        try {
+          first.focus();
+        } catch (inner) {
+          /* 无焦点环境（node 断言）忽略 */
+        }
+      }
+    }
+  };
+
+  const backStdFamilies = () => {
+    const previous = activeStdFamily;
+    activeStdFamily = '';
+    paintStdFamily();
+    paintStdGroups();
+    if (stdRoot) stdRoot.setAttribute('data-level', 'root');
+    const button = stdGroupsBox
+      ? Array.from(stdGroupsBox.querySelectorAll('[data-action="std-open"]')).find((node) => node.getAttribute('data-std-family') === previous)
+      : null;
+    if (button && typeof button.focus === 'function') {
+      try {
+        button.focus();
+      } catch (error) {
+        /* 忽略 */
+      }
+    }
+  };
+
+  const removeStd = (value) => {
+    if (chosenStandards.indexOf(value) < 0) return;
+    chosenStandards = chosenStandards.filter((item) => item !== value);
+    setStdDomChecked(value, false);
+    paintStdSelected();
+    paintStdGroups();
+    updateStdFamilyMeta();
+    emit('standard');
+  };
+
+  const clearStd = () => {
+    if (!chosenStandards.length) return;
+    chosenStandards = [];
+    if (stdRoot) {
+      for (const input of Array.from(stdRoot.querySelectorAll('input[data-action="filter-standard"]'))) {
+        input.checked = false;
+        const label = input.closest('.std-option');
+        if (label) label.classList.toggle('is-selected', false);
+      }
+    }
+    paintStdSelected();
+    paintStdGroups();
+    updateStdFamilyMeta();
+    emit('standard');
+  };
+
+  const buildStdWidget = () => {
+    stdGroupsBox = h('div', { class: 'std-filter__groups', 'data-role': 'std-groups' });
+    stdFamilyBox = h('div', { class: 'std-filter__family', 'data-role': 'std-family', hidden: true });
+    stdSelectedBox = h('div', { class: 'std-filter__selected', 'data-role': 'std-selected' });
+    stdRoot = h(
+      'div',
+      { class: 'std-filter', 'data-role': 'standard-filter', 'data-level': 'root' },
+      stdSelectedBox,
+      stdGroupsBox,
+      stdFamilyBox,
+    );
+    paintStdSelected();
+    paintStdGroups();
+    // 二级 chips 勾选：先更新草稿与选中条（root 级 change 委托随后 emit('standard')，只触发一次）
+    offs.push(
+      on(stdRoot, 'change', (event) => {
+        const input = event.target && event.target.closest ? event.target.closest('input[data-action="filter-standard"]') : null;
+        if (!input) return;
+        const value = input.getAttribute('data-standard');
+        const checked = input.checked === true;
+        if (checked) {
+          if (chosenStandards.indexOf(value) < 0) chosenStandards.push(value);
+        } else {
+          chosenStandards = chosenStandards.filter((item) => item !== value);
+        }
+        const label = input.closest('.std-option');
+        if (label) label.classList.toggle('is-selected', checked);
+        paintStdSelected();
+        paintStdGroups();
+        updateStdFamilyMeta();
+      }),
+    );
+    return stdRoot;
+  };
 
   const sectionNode = (section) => {
     if (section.kind === 'standards') {
-      const rows = (Array.isArray(section.values) ? section.values : []).map((item) =>
-        optionRow(
-          {
-            type: 'checkbox',
-            'data-action': 'filter-standard',
-            'data-standard': item.value,
-            checked: isStandardChecked(item.value),
-            title: Array.isArray(item.versions) && item.versions.length > 1 ? item.versions.join(' / ') : null,
-          },
-          item.label || item.value,
-          'std:' + item.value,
-        ),
-      );
-      if (!rows.length) return null;
-      return facetGroup('standard', MESSAGES.filter.standard, capValues(rows));
+      stdValues = (Array.isArray(section.values) ? section.values : []).slice();
+      if (!stdValues.length) return null;
+      chosenStandards = normalizeChosen(stdValues);
+      return facetGroup('standard', MESSAGES.filter.standard, buildStdWidget());
     }
     if (section.kind === 'param') {
       const rows = (Array.isArray(section.values) ? section.values : []).map((option) => {
@@ -657,9 +947,17 @@ export function readValue(el) {
       .map((input) => input.getAttribute('data-param-value'));
     if (checked.length) params[key] = checked;
   });
-  const standards = Array.from(el.querySelectorAll('[data-action="filter-standard"]'))
-    .filter((input) => input.checked)
-    .map((input) => input.getAttribute('data-standard'));
+  // 国标二级：已选 chip 覆盖未展开的标准族；当前展开族的已选状态以渲染出的 checkbox 为准
+  const standardInputs = Array.from(el.querySelectorAll('[data-action="filter-standard"]'));
+  const renderedStandards = standardInputs.map((input) => input.getAttribute('data-standard'));
+  const checkedStandards = standardInputs.filter((input) => input.checked).map((input) => input.getAttribute('data-standard'));
+  const chipStandards = Array.from(el.querySelectorAll('[data-role="std-selected"] [data-action="std-remove"]'))
+    .map((node) => node.getAttribute('data-standard'))
+    .filter((value) => value && renderedStandards.indexOf(value) < 0);
+  const standards = [];
+  for (const value of chipStandards.concat(checkedStandards)) {
+    if (value && standards.indexOf(value) < 0) standards.push(value);
+  }
   return normalizeFilterValue({
     brands,
     price: priceKey === 'all' ? '' : priceKey,
@@ -689,6 +987,31 @@ export function resetPanel(el) {
   el.querySelectorAll('[data-field="priceMin"], [data-field="priceMax"]').forEach((input) => {
     input.value = '';
   });
+  // 国标二级界面：清空已选 chips / 选中态 / 分组已选徽标（与上方 uncheck 同步）
+  const stdBox = el.querySelector('[data-role="std-selected"]');
+  if (stdBox) {
+    stdBox.querySelectorAll('[data-action="std-remove"]').forEach((node) => {
+      if (node.parentNode) node.parentNode.removeChild(node);
+    });
+    const count = stdBox.querySelector('[data-role="std-selected-count"]');
+    if (count) count.textContent = '已选 0';
+    const allChip = stdBox.querySelector('[data-action="std-clear"]');
+    if (allChip) {
+      allChip.classList.add('is-active');
+      allChip.setAttribute('aria-pressed', 'true');
+    }
+  }
+  el.querySelectorAll('.std-option.is-selected').forEach((node) => node.classList.remove('is-selected'));
+  el.querySelectorAll('[data-action="std-open"]').forEach((button) => {
+    button.classList.remove('has-selected');
+    const meta = button.querySelector('[data-role="std-group-meta"]');
+    if (meta) {
+      const total = meta.getAttribute('data-count');
+      if (total) meta.textContent = total + ' 项';
+    }
+  });
+  const familyMeta = el.querySelector('[data-role="std-family-meta"]');
+  if (familyMeta && familyMeta.textContent) familyMeta.textContent = familyMeta.textContent.replace(/本组已选 \d+/, '本组已选 0');
 }
 
 /** 按最新分面刷新命中数与禁用态 */
@@ -703,7 +1026,7 @@ export function updateCounts(el, facets) {
       return;
     }
     node.textContent = countText(entry);
-    const holder = node.closest('[data-facet]');
+    const holder = node.closest('label') || node.closest('[data-facet]');
     const input = holder ? holder.querySelector('input') : null;
     if (input) {
       const disabled = entry.disabled === true && input.checked !== true;

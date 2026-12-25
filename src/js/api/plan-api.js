@@ -17,11 +17,14 @@ import { local } from './storage.js';
 import { marketSnapshot, priceSeries, createClock, clockNow, formatClockDate, formatDayShort, clockDayOf } from '../core/market.js';
 import {
   DAY_MS,
+  PENDING_TTL_DAYS,
+  PENDING_TTL_MS,
   PLAN_LIMITS,
   PLAN_STATUS,
   PLAN_ACTION,
   createEmptyPlan,
   createCondition,
+  createUnconditionalAutoPlan,
   normalizePlan,
   validatePlan,
   planIdOf,
@@ -29,12 +32,18 @@ import {
   computeNextRun,
   runWindow,
   isDue,
+  isoWeekday,
+  buildPriceGuarantee,
+  priceGuaranteeText,
   scheduleText,
   planSummaryText,
   conditionsText,
   conditionText,
 } from '../core/plan.js';
-import { planCycle, decide, evaluateConditions, isDueAt } from '../core/plan-engine.js';
+import { planCycle, decide, evaluateConditions, isDueAt, protectedUnitPriceCents, applyPriceProtection, isUnconditionalConditions } from '../core/plan-engine.js';
+import { pushNotification } from './notifications-api.js';
+
+export { PENDING_TTL_DAYS, PENDING_TTL_MS };
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message) => ({ ok: false, data: null, error: { code, message } });
@@ -45,6 +54,7 @@ const MESSAGES_PLAN = {
   pendingNotFound: '待确认采购单不存在或已处理',
   productNotFound: MESSAGES.product.notFound,
   saveFailed: '保存失败，请检查填写内容后重试',
+  pendingExpired: '该待确认采购单已过期（超过 ' + PENDING_TTL_DAYS + ' 天未确认），不再可确认下单；请到「定期购」重新生成或手动下单',
 };
 
 /* ================================================================== *
@@ -75,6 +85,84 @@ const catalog = () => {
   return Array.isArray(raw) ? raw : [];
 };
 const findProduct = (productId) => catalog().find((item) => item.id === productId) || null;
+
+/**
+ * 当期目录/规格价 = 商品目录价 + 规格差价（分）；不可得（商品缺失 / 目录价非有限数或负数）返回 null。
+ * 计划保价上限：自动/待确认成交价取 min(市场模拟价, 本值)。
+ */
+export function catalogPriceOf(product, specId) {
+  if (!product) return null;
+  const base = Number(product.priceCents);
+  if (!Number.isFinite(base) || base < 0) return null;
+  const specs = Array.isArray(product.specs) ? product.specs : [];
+  const spec = specs.find((item) => item && item.id === specId);
+  const delta = spec ? Number(spec.priceDeltaCents) : 0;
+  return Math.max(0, Math.round(base + (Number.isFinite(delta) ? delta : 0)));
+}
+
+/* ---------------- 待确认采购单有效期（消费者保障：过期自动失效，不再可确认） ---------------- */
+
+/** 待确认单过期时刻：优先 expiresAt；否则 createdAt → at（兼容旧数据）；都缺失返回 null（无法判断年龄，不自动过期） */
+export function pendingExpiresAt(record) {
+  if (!record || typeof record !== 'object') return null;
+  const explicit = Number(record.expiresAt);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const created = Number(record.createdAt);
+  const at = Number(record.at);
+  const base = Number.isFinite(created) && created > 0 ? created : (Number.isFinite(at) && at > 0 ? at : NaN);
+  return Number.isFinite(base) ? base + PENDING_TTL_MS : null;
+}
+
+/** 该待确认单在 nowTs 时刻是否已过期（仅 open 才可能新过期；已标记 expired 恒为 true） */
+export function isPendingExpired(record, nowTs) {
+  if (!record) return false;
+  if (record.status === 'expired') return true;
+  if (record.status !== 'open') return false;
+  const expiresAt = pendingExpiresAt(record);
+  return expiresAt !== null && Number(nowTs) >= expiresAt;
+}
+
+/** 纯函数：把到期的 open 待确认单标记为 expired（不改入参）；未到期的原样保留 */
+export function expirePendingList(list, nowTs) {
+  const expired = [];
+  const next = (Array.isArray(list) ? list : []).map((item) => {
+    if (!item || item.status !== 'open') return item;
+    const expiresAt = pendingExpiresAt(item);
+    if (expiresAt === null || Number(nowTs) < expiresAt) return item;
+    const marked = { ...item, status: 'expired', expiresAt, expiredAt: Number(nowTs), updatedAt: Number(nowTs) };
+    expired.push(marked);
+    return marked;
+  });
+  return { list: next, expired };
+}
+
+/** 把某账号到期未确认的待确认单落库：标记 expired + 写执行日志 + 通知买家；返回本次新过期的记录 */
+function sweepExpiredPending(userId, nowTs, clockDay) {
+  const { list, expired } = expirePendingList(readPending(userId), nowTs);
+  if (!expired.length) return [];
+  writePending(userId, list);
+  appendLogs(userId, expired.map((item) => ({
+    clockDay: Number.isFinite(Number(clockDay)) ? Number(clockDay) : clockDayOf(nowTs, readClock(userId).baseTs),
+    at: nowTs,
+    planId: item.planId,
+    planName: item.planName,
+    outcome: 'expired',
+    message: '待确认采购单 ' + item.id + '（' + (item.title || item.productId || '商品') + ' × ' + item.qty + '）超过 ' + PENDING_TTL_DAYS + ' 天未确认，已自动过期失效，不再可确认下单',
+    totalCents: null,
+  })));
+  for (const item of expired) {
+    try {
+      pushNotification(userId, {
+        type: 'plan-pending-expired',
+        title: '待确认采购单已过期',
+        body: '「' + (item.planName || '定期购') + '」的待确认采购单 ' + item.id + '（' + (item.title || item.productId || '商品') + ' × ' + item.qty + '）超过 ' + PENDING_TTL_DAYS + ' 天未确认，已自动过期失效，不再可确认下单；如需购买请到「定期购」重新生成或手动下单。',
+      }, { now: nowTs });
+    } catch (error) {
+      /* 通知失败不影响过期主流程 */
+    }
+  }
+  return expired;
+}
 
 /** 旧全局时钟的归主：仅用于「未登录 / 无 userId」时读回退值，避免出现空键 */
 const LEGACY_OWNER = '__legacy__';
@@ -146,6 +234,7 @@ function appendLogs(userId, entries) {
     message: entry.message,
     totalCents: Number.isFinite(entry.totalCents) ? entry.totalCents : null,
     orderId: entry.orderId || null,
+    via: entry.via || null,
   }));
   writeLogs(userId, [...created.reverse(), ...logs]);
   return created;
@@ -160,7 +249,12 @@ function planView(plan, clock, logs) {
   const product = findProduct(plan.productId);
   const nowTs = clockNow(clock);
   const day = clock.day;
-  const market = product ? marketSnapshot(product, { day, specId: plan.specId }) : null;
+  const rawMarket = product ? marketSnapshot(product, { day, specId: plan.specId }) : null;
+  // 计划保价：页面展示的「到手价」与条件求值一律用保价后的有效行情 min(市场价, 目录/规格价)
+  const catalogPrice = product ? catalogPriceOf(product, plan.specId) : null;
+  const market = rawMarket ? applyPriceProtection(rawMarket, catalogPrice) : null;
+  // V2-R6：显式保价字段（旧计划缺字段读取时动态派生；上限始终取当期目录/规格价）
+  const priceGuarantee = buildPriceGuarantee(plan, catalogPrice);
   const window = runWindow(plan);
   const evaluations = product
     ? evaluateConditions(plan, { nowTs, day, baseTs: clock.baseTs, product, market, plan, lastPurchasedAt: plan.lastPurchasedAt })
@@ -172,12 +266,14 @@ function planView(plan, clock, logs) {
       ? { id: product.id, title: product.title, emoji: product.emoji, categoryId: product.categoryId, specLabel: (market && market.specLabel) || product.specLabel || '' }
       : { id: plan.productId, title: '商品已下架', emoji: '🚫', categoryId: '', specLabel: '' },
     market,
+    priceGuarantee,
     series: product ? priceSeries(product, { day, days: 14, specId: plan.specId }) : [],
     evaluated: { ok: evaluations.ok, results: evaluations.results, matchedText: evaluations.matchedText, mode: evaluations.mode },
     texts: {
       schedule: scheduleText(plan),
       conditions: conditionsText(plan),
       summary: planSummaryText(plan),
+      priceGuarantee: priceGuaranteeText(priceGuarantee),
       nextRun: Number.isFinite(plan.nextRunAt) ? formatClockDate(plan.nextRunAt) : '无后续周期',
       window: Number.isFinite(plan.nextRunAt)
         ? formatDayShort(window.start) + ' ~ ' + formatDayShort(window.end)
@@ -232,7 +328,9 @@ function buildOverview(userId, clock, plans, pending, logs) {
       const slot = slotOf(ts);
       if (!slot) return;
       const market = product ? marketSnapshot(product, { day: clockDayOf(ts, clock.baseTs), specId: plan.specId }) : null;
-      const cents = market ? market.priceCents * plan.qty : 0;
+      // 日历金额同样按计划保价口径：min(市场价, 目录/规格价) × 数量
+      const unit = market ? protectedUnitPriceCents(market.priceCents, catalogPriceOf(product, plan.specId)) : 0;
+      const cents = unit * plan.qty;
       slot.items.push({
         planId: plan.id,
         planName: plan.name,
@@ -357,19 +455,26 @@ export async function resetClock() {
   return ok({ clock });
 }
 
-export async function getOverview() {
+export async function getOverview(options = {}) {
   const guard = await requireUser();
   if (guard.error) return guard.error;
   const userId = guard.user.id;
   const clock = readClock(userId);
+  const nowTs = Number.isFinite(Number(options.now)) ? Number(options.now) : clockNow(clock);
+  // 读取即过期清扫：到期的待确认单标记 expired、写日志、通知买家，不再出现在可确认列表
+  sweepExpiredPending(userId, nowTs, clock.day);
   const logs = readLogs(userId);
   const plans = readPlans(userId).map((plan) => planView(plan, clock, logs));
-  const pending = readPending(userId).filter((item) => item.status === PENDING_STATUS.open);
+  const allPending = readPending(userId);
+  const pending = allPending.filter((item) => item.status === PENDING_STATUS.open && !isPendingExpired(item, nowTs));
+  const expiredPending = allPending.filter((item) => item && item.status === 'expired').slice(0, 20);
   const { stats, calendar } = buildOverview(userId, clock, plans, pending, logs);
   return ok({
     clock: { ...clock, nowTs: clockNow(clock), dateText: formatClockDate(clockNow(clock)), day: clock.day },
     plans,
     pending,
+    expiredPending,
+    pendingTtlDays: PENDING_TTL_DAYS,
     logs: logs.slice(0, 40),
     stats,
     calendar,
@@ -383,7 +488,9 @@ export async function getPlan(planId) {
   const plan = readPlans(guard.user.id).find((item) => item.id === planId);
   if (!plan) return fail('PLAN_NOT_FOUND', MESSAGES_PLAN.notFound);
   const clock = readClock(guard.user.id);
-  return ok({ plan: planView(plan, clock, readLogs(guard.user.id)), raw: plan });
+  // V2-R6：旧计划即使存储里没有 priceGuarantee 字段，读取也动态派生并随 raw 输出（不写库、不报错）
+  const view = planView(plan, clock, readLogs(guard.user.id));
+  return ok({ plan: view, raw: { ...plan, priceGuarantee: view.priceGuarantee } });
 }
 
 /** 新建 / 更新任务（draft.id 为空 = 新建） */
@@ -420,6 +527,8 @@ export async function savePlan(draft = {}) {
   if (metaError) return fail('INVALID_PLAN', metaError.message);
   const normalized = normalizePlan(merged);
   normalizeScheduleMeta(normalized, merged);
+  // V2-R6：显式保价字段以服务端当期目录/规格价为准（忽略草稿里被篡改的 priceGuarantee），随计划对象落库与返回
+  normalized.priceGuarantee = buildPriceGuarantee(normalized, catalogPriceOf(product, normalized.specId));
 
   if (existing) {
     const nextRun = shouldRebase(existing, normalized) ? firstRunAt(normalized, clock) : existing.nextRunAt;
@@ -604,6 +713,7 @@ export async function simulate(draft = {}) {
   if (!product) return fail('PRODUCT_NOT_FOUND', MESSAGES_PLAN.productNotFound);
   const plan = normalizePlan({ ...createEmptyPlan(guard.user.id), ...draft, productId: product.id });
   const market = marketSnapshot(product, { day: clock.day, specId: plan.specId });
+  const catalogPriceCents = catalogPriceOf(product, plan.specId);
   const decision = decide({
     plan,
     context: {
@@ -611,10 +721,13 @@ export async function simulate(draft = {}) {
       lastPurchasedAt: draft.lastPurchasedAt || null,
     },
     unitPriceCents: market.priceCents,
+    catalogPriceCents,
   });
   return ok({
     decision,
-    market,
+    market: applyPriceProtection(market, catalogPriceCents),
+    rawMarket: market,
+    priceGuarantee: buildPriceGuarantee(plan, catalogPriceCents),
     clock: { ...clock, nowTs: clockNow(clock), day: clock.day, dateText: formatClockDate(clockNow(clock)) },
   });
 }
@@ -632,7 +745,9 @@ async function runCheckFor(userId, options = {}) {
   const owner = String(userId || '');
   if (!owner) return fail('UNAUTHORIZED', MESSAGES_PLAN.loginRequired);
   const clock = readClock(owner);
-  const nowTs = clockNow(clock);
+  const nowTs = Number.isFinite(Number(options.now)) ? Number(options.now) : clockNow(clock);
+  // 先清扫已过期的待确认单（标记 expired + 日志 + 通知），过期单不再可确认
+  const expiredNow = sweepExpiredPending(owner, nowTs, clock.day);
   const plans = readPlans(userId);
   const pending = readPending(userId);
   const logEntries = [];
@@ -659,12 +774,14 @@ async function runCheckFor(userId, options = {}) {
     if (!isDue(plan, nowTs)) continue;
 
     const marketAt = (day) => marketSnapshot(product, { day, specId: plan.specId });
+    const catalogPriceCents = catalogPriceOf(product, plan.specId);
     const cycle = planCycle(plan, {
       nowTs,
       baseTs: clock.baseTs,
       product,
       marketAt,
       maxCycles: PLAN_LIMITS.CATCH_UP_MAX,
+      catalogPriceCents,
     });
     // F15（task-74）：先按持续次数 / 结束日裁剪本轮决策；即使本轮全部被裁掉，只要到达边界也要把计划收尾为 done
     const bounded = applyRecurrenceLimits(plan, cycle);
@@ -674,6 +791,8 @@ async function runCheckFor(userId, options = {}) {
     let runCount = plan.runCount || 0;
     let lastUnitPrice = plan.lastUnitPriceCents;
     let lastPurchasedAt = plan.lastPurchasedAt;
+    let autoOrderCount = Number.isFinite(Number(plan.autoOrderCount)) && Number(plan.autoOrderCount) > 0 ? Math.floor(Number(plan.autoOrderCount)) : 0;
+    let lastAutoOrderAt = Number.isFinite(Number(plan.lastAutoOrderAt)) && Number(plan.lastAutoOrderAt) > 0 ? Number(plan.lastAutoOrderAt) : null;
 
     for (let index = 0; index < decisions.length; index += 1) {
       const decision = decisions[index];
@@ -710,10 +829,17 @@ async function runCheckFor(userId, options = {}) {
             qty: decision.qty,
             unitPriceCents: decision.unitPriceCents,
             totalCents: decision.totalCents,
+            marketPriceCents: decision.marketPriceCents,
+            catalogPriceCents: decision.catalogPriceCents,
+            priceProtected: decision.priceProtected === true,
+            priceGuarantee: decision.priceGuarantee || buildPriceGuarantee(plan, decision.catalogPriceCents),
             reason: decision.message,
             matchedSummary: decision.results,
             clockDay: clock.day,
             at: decision.nextRunAt,
+            // 待确认有效期自「生成时刻」起算（补跑生成的旧周期单同样从现在起 7 天内可确认）
+            createdAt: nowTs,
+            expiresAt: nowTs + PENDING_TTL_MS,
             status: 'open',
           };
           pending.unshift(record);
@@ -776,6 +902,8 @@ async function runCheckFor(userId, options = {}) {
       runCount += 1;
       lastUnitPrice = decision.unitPriceCents;
       lastPurchasedAt = decision.nextRunAt;
+      autoOrderCount += 1;
+      lastAutoOrderAt = decision.nextRunAt;
       if (decision.catchUp) catchUpCount += 1;
       executed.push({ decision, order: created.data.order });
       logEntries.push({
@@ -799,6 +927,10 @@ async function runCheckFor(userId, options = {}) {
       lastRunAt: boundedLastRunAt,
       lastPurchasedAt: lastPurchasedAt || plan.lastPurchasedAt || null,
       lastUnitPriceCents: lastUnitPrice !== null && lastUnitPrice !== undefined ? lastUnitPrice : plan.lastUnitPriceCents || null,
+      autoOrderCount,
+      lastAutoOrderAt,
+      // V2-R6：执行写回时刷新显式保价上限为当期目录/规格价（商品改价后随读取/执行同步）
+      priceGuarantee: buildPriceGuarantee(plan, catalogPriceCents),
       runCount,
       spentCents: (plan.spentCents || 0) + spent,
       updatedAt: nowTs,
@@ -834,6 +966,8 @@ async function runCheckFor(userId, options = {}) {
     preordered,
     skipped,
     logs: logEntries,
+    expired: expiredNow,
+    pendingTtlDays: PENDING_TTL_DAYS,
     catchUpCount,
     clock: { ...clock, nowTs, day: clock.day, dateText: formatClockDate(nowTs) },
   });
@@ -948,21 +1082,55 @@ export async function resetAllClocks() {
   return ok({ accounts: perAccount.length, perAccount, summary: clockSummary() });
 }
 
-/** 确认一张待确认采购单 → 立刻生成订单 */
-export async function confirmPending(pendingId) {
+/**
+ * 确认一张待确认采购单 → 立刻生成订单
+ * 消费者保障：
+ * - 过期（超过 PENDING_TTL_DAYS 天未确认）→ 标记 expired 并拒绝确认（PENDING_EXPIRED），不生成订单；
+ * - 未确认前不推进计划的 lastPurchasedAt / runCount / spentCents（不视同已购）；确认成功才计入；
+ * - 确认时再次保价：成交单价 = min(待确认单原单价, 当前目录/规格价)。
+ * @param {string} pendingId
+ * @param {{now?:number}} [options] now 可注入（毫秒），用于过期判断测试
+ */
+export async function confirmPending(pendingId, options = {}) {
   const guard = await requireUser();
   if (guard.error) return guard.error;
   const userId = guard.user.id;
+  const clock = readClock(userId);
+  const nowTs = Number.isFinite(Number(options.now)) ? Number(options.now) : clockNow(clock);
+  // 先把该账号已过期的待确认单全部落库标记（含日志 + 通知）
+  sweepExpiredPending(userId, nowTs, clock.day);
   const list = readPending(userId);
   const record = list.find((item) => item.id === pendingId);
+  if (record && record.status === 'expired') return fail('PENDING_EXPIRED', MESSAGES_PLAN.pendingExpired);
   if (!record || record.status !== PENDING_STATUS.open) return fail('PENDING_NOT_FOUND', MESSAGES_PLAN.pendingNotFound);
+
+  const product = findProduct(record.productId);
+  const catalogPrice = product ? catalogPriceOf(product, record.specId) : null;
+  const qty = Math.max(1, Math.round(Number(record.qty) || 1));
+  const recordedUnitRaw = Number(record.unitPriceCents);
+  const recordedUnit = Number.isFinite(recordedUnitRaw) && recordedUnitRaw > 0
+    ? recordedUnitRaw
+    : (Number.isFinite(Number(record.totalCents)) && Number(record.totalCents) > 0
+      ? Math.round(Number(record.totalCents) / qty)
+      : (catalogPrice !== null ? catalogPrice : 0));
+  const unitPriceCents = protectedUnitPriceCents(recordedUnit, catalogPrice);
+  const totalCents = unitPriceCents * qty;
   const created = await api.createOrderFromPlan({
-    items: [{ productId: record.productId, specId: record.specId, qty: record.qty, unitPriceCents: record.unitPriceCents }],
+    items: [{ productId: record.productId, specId: record.specId, qty, unitPriceCents }],
     source: { planId: record.planId, planName: record.planName },
     at: record.at,
   });
   if (!created.ok) return created;
-  const updated = { ...record, status: 'confirmed', orderId: created.data.order.id };
+  const updated = {
+    ...record,
+    status: 'confirmed',
+    orderId: created.data.order.id,
+    unitPriceCents,
+    totalCents,
+    confirmedAt: nowTs,
+    priceProtectedAtConfirm: catalogPrice !== null && recordedUnit > catalogPrice,
+    priceGuarantee: buildPriceGuarantee({ action: PLAN_ACTION.confirm }, catalogPrice),
+  };
   writePending(userId, list.map((item) => (item.id === pendingId ? updated : item)));
   const plans = readPlans(userId);
   const plan = plans.find((item) => item.id === record.planId);
@@ -971,35 +1139,41 @@ export async function confirmPending(pendingId) {
       ? {
         ...item,
         runCount: (item.runCount || 0) + 1,
-        spentCents: (item.spentCents || 0) + record.totalCents,
-        lastPurchasedAt: record.at,
-        lastUnitPriceCents: record.unitPriceCents,
+        spentCents: (item.spentCents || 0) + totalCents,
+        // 确认成功才视同已购：推进 lastPurchasedAt（以待确认单对应的周期时刻为准）
+        lastPurchasedAt: Number.isFinite(Number(record.at)) && Number(record.at) > 0 ? Number(record.at) : nowTs,
+        lastUnitPriceCents: unitPriceCents,
+        priceGuarantee: buildPriceGuarantee({ action: item.action }, catalogPrice),
+        updatedAt: nowTs,
       }
       : item)));
   }
-  const clock = readClock(userId);
   appendLogs(userId, [{
-    clockDay: clock.day, at: clockNow(clock), planId: record.planId, planName: record.planName,
+    clockDay: clock.day, at: nowTs, planId: record.planId, planName: record.planName,
     outcome: 'auto-ordered',
+    via: 'confirm',
     message: '已确认待确认采购单 ' + record.id + ' → 订单 ' + created.data.order.id,
-    totalCents: record.totalCents,
+    totalCents,
     orderId: created.data.order.id,
   }]);
-  return ok({ order: created.data.order, pending: updated });
+  return ok({ order: created.data.order, pending: updated, totalCents, unitPriceCents, priceProtected: updated.priceProtectedAtConfirm, priceGuarantee: updated.priceGuarantee });
 }
 
-export async function dismissPending(pendingId) {
+export async function dismissPending(pendingId, options = {}) {
   const guard = await requireUser();
   if (guard.error) return guard.error;
   const userId = guard.user.id;
+  const clock = readClock(userId);
+  const nowTs = Number.isFinite(Number(options.now)) ? Number(options.now) : clockNow(clock);
+  sweepExpiredPending(userId, nowTs, clock.day);
   const list = readPending(userId);
   const record = list.find((item) => item.id === pendingId);
+  if (record && record.status === 'expired') return fail('PENDING_EXPIRED', MESSAGES_PLAN.pendingExpired);
   if (!record || record.status !== PENDING_STATUS.open) return fail('PENDING_NOT_FOUND', MESSAGES_PLAN.pendingNotFound);
-  const updated = { ...record, status: 'dismissed' };
+  const updated = { ...record, status: 'dismissed', dismissedAt: nowTs };
   writePending(userId, list.map((item) => (item.id === pendingId ? updated : item)));
-  const clock = readClock(userId);
   appendLogs(userId, [{
-    clockDay: clock.day, at: clockNow(clock), planId: record.planId, planName: record.planName,
+    clockDay: clock.day, at: nowTs, planId: record.planId, planName: record.planName,
     outcome: 'dismissed', message: '已忽略待确认采购单 ' + record.id, totalCents: null,
   }]);
   return ok({ pending: updated });
@@ -1021,39 +1195,31 @@ export async function dismissPending(pendingId) {
 export function recommendDraft(productId, options = {}) {
   const product = findProduct(productId);
   if (!product) return null;
-  const clock = readClock();
-  const specId = options.specId || ((product.specs || [])[0] || {}).id || '';
+  const clock = readClock(options.userId);
+  const nowTs = clockNow(clock);
+  const specs = Array.isArray(product.specs) ? product.specs : [];
+  const specId = options.specId && specs.some((item) => item && item.id === options.specId)
+    ? options.specId
+    : ((specs[0] || {}).id || '');
   const market = marketSnapshot(product, { day: clock.day, specId });
-  const today = market.priceCents;
-  let forwardMin = Infinity;
-  for (let offset = 1; offset <= 90; offset += 1) {
-    const snapshot = marketSnapshot(product, { day: clock.day + offset, specId });
-    if (snapshot && snapshot.priceCents < forwardMin) forwardMin = snapshot.priceCents;
-  }
-  // 阈值可达性判据：条件形如「到手价 ≤ 阈值」，所以阈值必须 ≥ 未来 90 天的最低价才会被触发，
-  // 同时必须 < 今天的价格才不至于一建任务就下单。先取「便宜 5%」，够不着就放宽到最低价之上。
-  const toDime = (cents) => Math.round(cents / 10) * 10;
-  let threshold = toDime(today * 0.95);
-  if (Number.isFinite(forwardMin) && forwardMin > threshold) {
-    threshold = Math.min(today - 1, Math.ceil(forwardMin / 10) * 10);
-  }
-  // 当前价已是未来 90 天最低价：任何低于今天的阈值都不可达，放宽为未来最低价（在触及该低点时触发）
-  if (Number.isFinite(forwardMin) && forwardMin >= today) {
-    threshold = forwardMin;
-  }
-  threshold = Math.max(100, threshold);
-  const isoDay = new Date(clockNow(clock)).getDay();
+  const catalogPriceCents = catalogPriceOf(product, specId);
+  const dealPriceCents = protectedUnitPriceCents(market ? market.priceCents : 0, catalogPriceCents);
+  // 默认「无忧自动定期购」：无条件 + 自动下单 + 每周（不再默认低价门槛）；预算/自动上限至少覆盖 1 件（目录价口径），保持硬保护
+  const unit = catalogPriceCents !== null ? catalogPriceCents : dealPriceCents;
+  const guardCents = Math.min(PLAN_LIMITS.BUDGET_MAX_CENTS, Math.max(50000, unit));
   return {
     productId,
     specId,
     name: String(product.title || '常购商品').slice(0, 8) + ' · 定期采购',
     note: '',
     qty: 1,
-    schedule: { kind: 'weekly', weekday: isoDay === 0 ? 7 : isoDay, monthDay: 1, everyDays: 7, hour: 9, leadDays: 3 },
-    conditions: { mode: 'all', items: [createCondition('price', { op: '<=', value: threshold })] },
-    action: PLAN_ACTION.confirm,
-    guards: { budgetCents: 50000, autoMaxCents: 20000 },
-    product: { title: product.title, emoji: product.emoji, priceCents: market.priceCents },
+    schedule: { kind: 'weekly', weekday: isoWeekday(nowTs), monthDay: 1, everyDays: 7, offsetDays: 0, hour: 9, leadDays: 0 },
+    conditions: { mode: 'none', items: [] },
+    action: PLAN_ACTION.auto,
+    guards: { budgetCents: guardCents, autoMaxCents: guardCents },
+    priceGuarantee: buildPriceGuarantee({ action: PLAN_ACTION.auto }, catalogPriceCents),
+    preset: 'unconditional-auto',
+    product: { title: product.title, emoji: product.emoji, priceCents: dealPriceCents, catalogPriceCents, marketPriceCents: market ? market.priceCents : null },
   };
 }
 
@@ -1061,24 +1227,134 @@ export function recommendDraft(productId, options = {}) {
 export async function addFromProduct(params = {}) {
   const draft = recommendDraft(params.productId, { specId: params.specId });
   if (!draft) return fail('PRODUCT_NOT_FOUND', MESSAGES_PLAN.productNotFound);
+  const qty = Math.max(1, Math.min(PLAN_LIMITS.QTY_MAX, Math.round(Number(params.qty) || draft.qty)));
+  const product = findProduct(params.productId);
+  const unit = catalogPriceOf(product, draft.specId);
+  const guardCents = Math.min(PLAN_LIMITS.BUDGET_MAX_CENTS, Math.max(draft.guards.budgetCents, Math.round((unit !== null ? unit : 0) * qty)));
   return savePlan({
     ...draft,
-    qty: Math.max(1, Math.min(PLAN_LIMITS.QTY_MAX, Math.round(Number(params.qty) || draft.qty))),
+    qty,
+    guards: { budgetCents: guardCents, autoMaxCents: guardCents },
     name: params.name || draft.name,
     action: params.action || draft.action,
   });
 }
 
+/**
+ * 清单复购 · 一键设为每周自动定期购（由 template-api 传入当前可购行）
+ * 对每个当前可购 SKU 创建「无条件（mode='none'）+ 自动下单 auto + 每周」计划：
+ * - 预算/自动上限 = 当期目录/规格价 × 数量（保价上限口径；保价范围内价格波动不会误触预算跳过，同时仍是硬上限）；
+ * - 同商品+规格已有进行中的「每周无条件自动定期购」→ 跳过并说明；清单内重复 / 达到计划数量上限同样跳过并说明；
+ * - 单次写入 + 逐条 created 日志；不改变清单本身（useCount 由 template-api 记录）。
+ * @param {Array<{productId:string,specId?:string,qty?:number,addQty?:number,titleSnapshot?:string,currentUnitPriceCents?:number}>} rows
+ * @param {{templateId?:string, templateName?:string}} [options]
+ */
+export async function createAutoPlansFromTemplateItems(rows = [], options = {}) {
+  const guard = await requireUser();
+  if (guard.error) return guard.error;
+  const userId = guard.user.id;
+  const clock = readClock(userId);
+  const nowTs = clockNow(clock);
+  const plans = readPlans(userId);
+  const existingKeys = new Set();
+  for (const plan of plans) {
+    if (!plan || plan.status !== PLAN_STATUS.active) continue;
+    if (plan.action !== PLAN_ACTION.auto || !isUnconditionalConditions(plan.conditions)) continue;
+    if (!plan.schedule || plan.schedule.kind !== 'weekly') continue;
+    existingKeys.add(String(plan.productId) + '|' + String(plan.specId));
+  }
+  const created = [];
+  const skipped = [];
+  const failed = [];
+  const newPlans = [];
+  const newLogs = [];
+  const seen = new Set();
+  const list = Array.isArray(rows) ? rows : [];
+  let remainingSlots = Math.max(0, PLAN_LIMITS.MAX_PLANS - plans.length);
+  const weekday = isoWeekday(nowTs);
+  for (const row of list) {
+    const productId = String((row && row.productId) || '');
+    const product = findProduct(productId);
+    const title = String((product && product.title) || (row && row.titleSnapshot) || productId || '商品');
+    if (!product) { failed.push({ productId, specId: String((row && row.specId) || ''), title, reason: '商品已下架' }); continue; }
+    const specs = Array.isArray(product.specs) ? product.specs : [];
+    const spec = specs.find((item) => item && item.id === (row && row.specId)) || specs[0];
+    if (!spec) { failed.push({ productId, specId: String((row && row.specId) || ''), title, reason: '该商品暂无可采购规格' }); continue; }
+    const qty = Math.max(1, Math.min(PLAN_LIMITS.QTY_MAX, Math.round(Number(row && (row.addQty || row.qty)) || 1)));
+    const key = productId + '|' + String(spec.id);
+    if (seen.has(key)) { skipped.push({ productId, specId: String(spec.id), title, reason: '清单内重复商品，已合并跳过' }); continue; }
+    seen.add(key);
+    if (existingKeys.has(key)) { skipped.push({ productId, specId: String(spec.id), title, reason: '已有进行中的每周无条件自动定期购计划，跳过重复创建' }); continue; }
+    if (remainingSlots <= 0) { skipped.push({ productId, specId: String(spec.id), title, reason: '已达最多 ' + PLAN_LIMITS.MAX_PLANS + ' 个计划上限，未创建' }); continue; }
+    const catalogPrice = catalogPriceOf(product, spec.id);
+    const rowUnit = Number(row && row.currentUnitPriceCents);
+    const unit = catalogPrice !== null ? catalogPrice : (Number.isFinite(rowUnit) && rowUnit >= 0 ? Math.round(rowUnit) : 0);
+    const budgetCents = Math.max(1, Math.min(PLAN_LIMITS.BUDGET_MAX_CENTS, unit * qty));
+    const draft = {
+      ...createUnconditionalAutoPlan(userId, {}, { weekday, now: nowTs }),
+      name: title.slice(0, 8) + ' · 每周自动',
+      note: options.templateName ? ('来自清单「' + String(options.templateName).slice(0, 20) + '」· 可随时暂停/取消') : '来自清单复购 · 可随时暂停/取消',
+      productId,
+      specId: spec.id,
+      qty,
+      schedule: { kind: 'weekly', weekday, monthDay: 1, everyDays: 7, offsetDays: 0, hour: 9, leadDays: 0 },
+      conditions: { mode: 'none', items: [] },
+      action: PLAN_ACTION.auto,
+      guards: { budgetCents, autoMaxCents: budgetCents },
+    };
+    const error = validatePlan(draft);
+    if (error) { failed.push({ productId, specId: String(spec.id), title, reason: error.message }); continue; }
+    const normalized = normalizePlan(draft);
+    const sameDay = plans.concat(newPlans).filter((item) => String(item.id).startsWith(planIdOf(nowTs, 1).slice(0, 10))).length;
+    const record = {
+      ...normalized,
+      priceGuarantee: buildPriceGuarantee(normalized, catalogPrice),
+      id: planIdOf(nowTs, sameDay + 1),
+      status: PLAN_STATUS.active,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+      nextRunAt: firstRunAt(normalized, clock),
+    };
+    newPlans.push(record);
+    created.push(record);
+    newLogs.push({
+      clockDay: clock.day, at: nowTs, planId: record.id, planName: record.name,
+      outcome: 'created',
+      message: '由清单一键创建每周自动定期购：' + scheduleText(record) + '（无条件自动补货，单次预算/自动上限 ' + (budgetCents / 100).toFixed(2) + ' 元）',
+      totalCents: null,
+    });
+    remainingSlots -= 1;
+  }
+  if (newPlans.length) {
+    writePlans(userId, [...newPlans, ...plans]);
+    appendLogs(userId, newLogs);
+  }
+  const notes = [];
+  if (created.length) notes.push('已创建 ' + created.length + ' 个每周自动定期购计划');
+  if (skipped.length) notes.push('跳过 ' + skipped.length + ' 项');
+  if (failed.length) notes.push(failed.length + ' 项未创建');
+  return ok({
+    created,
+    createdCount: created.length,
+    skipped,
+    failed,
+    requested: list.length,
+    templateId: String(options.templateId || ''),
+    message: notes.length ? notes.join('，') : '清单内没有可创建的商品',
+  });
+}
+
 /** 导航角标：进行中任务数 + 待确认采购单数 */
-export async function planCount() {
+export async function planCount(options = {}) {
   const guard = await requireUser();
   if (guard.error) return ok({ activeCount: 0, pendingCount: 0 });
   const userId = guard.user.id;
   const plans = readPlans(userId);
   const pending = readPending(userId);
+  const nowTs = Number.isFinite(Number(options.now)) ? Number(options.now) : clockNow(readClock(userId));
   return ok({
     activeCount: plans.filter((plan) => plan.status === PLAN_STATUS.active).length,
-    pendingCount: pending.filter((item) => item.status === PENDING_STATUS.open).length,
+    pendingCount: pending.filter((item) => item.status === PENDING_STATUS.open && !isPendingExpired(item, nowTs)).length,
   });
 }
 
@@ -1099,7 +1375,14 @@ export const planApi = {
   dismissPending,
   recommendDraft,
   addFromProduct,
+  createAutoPlansFromTemplateItems,
   planCount,
+  catalogPriceOf,
+  pendingExpiresAt,
+  isPendingExpired,
+  expirePendingList,
+  PENDING_TTL_DAYS,
+  PENDING_TTL_MS,
 };
 
 export default planApi;

@@ -6,6 +6,8 @@
 import { h, qs, clear } from '../core/dom.js';
 import api from '../api/mock-api.js';
 import toast from '../components/toast.js';
+import listingImageUpload from '../components/listing-image-upload.js';
+import { taxIncludedLabel, taxIncludedTone } from '../core/listing-media.js';
 import { currentUser } from '../api/bounty-store.js';
 import { nowMs } from '../governance/clock.js';
 import * as pl from '../api/plan-listing-api.js';
@@ -42,13 +44,24 @@ export function render() {
         fld('单位（1–6 字）', h('input', { class: 'input', type: 'text', 'data-field': 'pl-unit', maxlength: '6', placeholder: '斤 / 盒 / 袋 / 件' })),
         fld('描述（选填，≤300 字）', h('input', { class: 'input', type: 'text', 'data-field': 'pl-desc', maxlength: '300', placeholder: '规格、品质、包装等' })),
         fld('成本凭证说明（选填，≤100 字；凭证号/说明，自报待核验，不核验真实凭证）', h('input', { class: 'input', type: 'text', 'data-field': 'pl-cost-proof', maxlength: '100', placeholder: '如：供应商报价单编号/批次（仅说明，不上传真实凭证）' })),
-        fld('预计上架价（元，公开）', h('input', { class: 'input', type: 'number', min: '0.01', step: '0.01', 'data-field': 'pl-price', placeholder: '例如 100.00' })),
+        // 含税选择框紧邻预计上架价输入（与发布商品表单同一布局：售价输入 + 含税开关同一行，模块不另起一行）
+        h('div', { class: 'field pl-price-field' },
+          h('span', { class: 'field__label' }, '预计上架价（元，公开）'),
+          h('div', { class: 'price-tax-row' },
+            h('input', { class: 'input', type: 'number', min: '0.01', step: '0.01', 'data-field': 'pl-price', placeholder: '例如 100.00' }),
+            h('label', { class: 'tax-toggle tax-toggle--inline', 'data-role': 'pl-tax-toggle' },
+              h('input', { type: 'checkbox', 'data-field': 'pl-tax', 'data-role': 'pl-tax-included' }),
+              h('span', null, '含税'))),
+          h('span', { class: 'tax-inline-hint' }, '含税仅为商家声明与展示，不改变预计上架价、不重算税费；默认不含税（旧记录未标注）')),
         fld('预估成本（元，必填且公开显示金额）', h('input', { class: 'input', type: 'number', min: '0', step: '0.01', 'data-field': 'pl-cost', placeholder: '例如 85.00' })),
         fld('定金比例（%，1–20，默认 10）', h('input', { class: 'input', type: 'number', min: '1', max: '20', step: '0.1', 'data-field': 'pl-rate', value: '10' })),
         fld('目标投票人数（≥1）', h('input', { class: 'input', type: 'number', min: '1', step: '1', 'data-field': 'pl-target-votes', value: '2' })),
         fld('目标采购意愿数量（≥1）', h('input', { class: 'input', type: 'number', min: '1', step: '1', 'data-field': 'pl-target-intent', value: '2' })),
         fld('预热截止时间（必填，晚于当前）', h('input', { class: 'input', type: 'datetime-local', 'data-field': 'pl-warmup' })),
-        fld('预计上架日（选填）', h('input', { class: 'input', type: 'date', 'data-field': 'pl-launch-date' }))),
+        fld('预计上架日（选填）', h('input', { class: 'input', type: 'date', 'data-field': 'pl-launch-date' })),
+        h('div', { class: 'field pl-media-field' },
+          h('span', { class: 'field__label' }, '商品图片（选填，最多 6 张，JPG/PNG/WEBP，单张自动压缩 ≤500KB；仅本机保存、不上传云端）'),
+          listingImageUpload.render({ name: 'plan' }))),
       h('div', { class: 'demand-form__actions' },
         h('button', { type: 'button', class: 'btn btn--lg btn--primary', 'data-action': 'pl-create' }, '创建计划上架商品'),
         h('button', { type: 'button', class: 'btn btn--lg btn--secondary', 'data-action': 'pl-fill-example' }, '填入示例（五常大米必需品）')),
@@ -70,6 +83,8 @@ export function mount(el, params = {}, ctx = {}) {
   const pick = (name) => qs('[data-field="' + name + '"]', el);
   const msgBox = role('pl-messages');
   const setMsg = (text, kind) => { if (!msgBox) return; clear(msgBox); msgBox.appendChild(h('span', { class: 'demand-ai__msg demand-ai__msg--' + (kind || 'warn') }, text)); };
+  // 计划上架图片上传（与发布商品共用同一组件/上限/校验/压缩；保存到计划上架记录的 images，列表与详情展示缩略图）
+  const upload = listingImageUpload.mount(qs('[data-role="listing-image-upload"][data-upload="plan"]', el), { initial: [] });
   const user = currentUser();
   const uid = user ? user.id : '';
 
@@ -113,6 +128,8 @@ export function mount(el, params = {}, ctx = {}) {
       description: pick('pl-desc') ? pick('pl-desc').value.trim() : '',
       costProof: pick('pl-cost-proof') ? pick('pl-cost-proof').value.trim() : '',
       plannedPriceCents: price, costCents: cost, depositRateBp: Math.round(rate * 100),
+      taxIncluded: Boolean(pick('pl-tax') && pick('pl-tax').checked),
+      images: upload ? upload.images() : [],
       targetVotes: Number(pick('pl-target-votes') ? pick('pl-target-votes').value : 0),
       targetIntentQty: Number(pick('pl-target-intent') ? pick('pl-target-intent').value : 0),
       warmupDeadline: warm, expectedLaunchDate: launchRaw,
@@ -130,6 +147,8 @@ export function mount(el, params = {}, ctx = {}) {
     if (!res.ok) { setMsg('✗ ' + res.error.message, 'error'); toast.error(res.error.message); return; }
     setMsg('✓ 已创建计划上架 ' + res.data.listing.id + '（未发售 · 预热中）', 'ok');
     toast.success('已创建计划上架：' + res.data.listing.title + '（演示）');
+    if (upload) upload.clear();
+    if (pick('pl-tax')) pick('pl-tax').checked = false;
     paintList(); paintLedger();
   };
 
@@ -170,6 +189,10 @@ export function mount(el, params = {}, ctx = {}) {
           h('h3', { class: 'section__title', 'data-role': 'pl-card-title' }, l.title),
           h('span', { class: 'tag ' + (l.status === 'on-sale' ? 'tag--success' : l.status === 'warming' ? 'tag--warning' : 'tag--info'), 'data-role': 'pl-card-status' }, l.statusLabel)),
         h('p', { class: 'demand-card__meta' }, l.id + ' ｜ productId ' + l.productId + '（' + (l.source === 'existing' ? '已有商品转换' : '新建计划上架商品') + '）｜ ' + l.categoryName + ' · ' + l.specLabel + ' · ' + l.unit),
+        (Array.isArray(l.images) && l.images.length) ? h('div', { class: 'pl-card-media', 'data-role': 'pl-card-images' }, ...l.images.slice(0, 4).map((src, index) => h('img', { class: 'pl-card-thumb', src, alt: l.title + ' 商品图片 ' + (index + 1), loading: 'lazy' })), l.images.length > 4 ? h('span', { class: 'pl-card-more' }, '+' + (l.images.length - 4)) : null) : null,
+        h('p', { class: 'demand-card__meta', 'data-role': 'pl-tax-meta' }, '含税声明：',
+          h('span', { class: 'tax-tag tax-tag--' + taxIncludedTone(l.taxIncluded), 'data-role': 'pl-tax-tag', dataset: { tax: l.taxIncluded === true ? 'included' : l.taxIncluded === false ? 'excluded' : 'unmarked' } }, taxIncludedLabel(l.taxIncluded)),
+          '（仅商家声明与展示，不改变价格/不重算税费）'),
         h('p', { class: 'demand-card__meta' }, '预计上架价 ' + yuan(l.plannedPriceCents) + ' ｜ 预估成本（公开）' + yuan(l.costCents) + ' ｜ 预估毛利率 ' + (l.marginBp / 100).toFixed(2) + '%（' + (l.essential ? '必需品 ≤15% 已校验' : '非必需 仅记录/展示') + '）｜ 定金比例 ' + pct(l.depositRateBp)),
         h('p', { class: 'demand-card__meta', 'data-role': 'pl-cost-meta' }, '成本核验：' + (l.costVerified ? '已核验（演示审核' + (l.costVerifiedByName ? '：' + l.costVerifiedByName : '') + '，' + fmtTime(l.costVerifiedAt) + '；非真实凭证核验）' : '成本自报（待核验）') + ' ｜ 凭证说明：' + (l.costProof ? l.costProof : '未提供')),
         h('div', { class: 'gov-actions' }, l.costVerified ? null : h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'pl-verify-cost', 'data-listing': l.id }, '演示核验成本（仅本机标记）'), h('span', { class: 'demand-page__hint' }, '成本核验为演示审核，未经真实发票/凭证/抽检；凭证说明为商家自报文本。')),
@@ -247,6 +270,8 @@ export function mount(el, params = {}, ctx = {}) {
     if (!prod) return;
     const set = (name, v) => { const n = pick(name); if (n) n.value = v; };
     set('pl-title', prod.title); set('pl-category', prod.categoryId); set('pl-spec', ((prod.specs || [])[0] || {}).label || '默认规格'); set('pl-unit', '件'); set('pl-desc', prod.subtitle || '');
+    if (pick('pl-tax')) pick('pl-tax').checked = prod.taxIncluded === true;
+    if (upload) upload.setImages(Array.isArray(prod.images) ? prod.images : []);
     setMsg('已带入已有商品「' + prod.title + '」：提交时将按已有商品转换（同一商品仅允许一条计划上架）。', 'ok');
   };
   el.addEventListener('click', onClick);
@@ -258,7 +283,7 @@ export function mount(el, params = {}, ctx = {}) {
     try { pl.refreshListings(); } catch (error) { /* 演示：忽略刷新异常 */ }
     paintList(); paintLedger();
   }, 20000);
-  return () => { disposed = true; clearInterval(autoTimer); el.removeEventListener('click', onClick); el.removeEventListener('change', onInput); };
+  return () => { disposed = true; clearInterval(autoTimer); if (upload) upload.dispose(); el.removeEventListener('click', onClick); el.removeEventListener('change', onInput); };
 }
 
 export default { render, mount };

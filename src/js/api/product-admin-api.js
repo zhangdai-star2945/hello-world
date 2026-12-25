@@ -34,7 +34,13 @@ import {
 } from '../core/domain.js';
 import api from './mock-api.js';
 import { local } from './storage.js';
+import { sanitizeListingImages, validateListingMediaDraft } from '../core/listing-media.js';
 import { DEFAULT_PRODUCTION, normalizeProductionParams, validateProductionParams } from '../core/production-plan.js';
+// 制度 B v2：成本证据类型 / 状态文案（纯常量）；已完工批次写入前先冻结历史快照
+import { COST_EVIDENCE_TYPES, COST_EVIDENCE_TYPE_LABEL, COST_EVIDENCE_STATUS_LABEL, SMALL_BATCH_POLICY } from '../core/production-economics.js';
+import { freezeLegacySnapshots } from './production-api.js';
+import { parseEvidenceDate, shanghaiDayOf } from '../core/cost-intelligence.js';
+import { assessEvidenceSubmission, recordCostRiskStrike, getMerchantCostRisk } from './cost-audit-api.js';
 
 const ok = (data) => ({ ok: true, data, error: null });
 const fail = (code, message, extra) => ({ ok: false, data: null, error: { code, message, ...(extra || {}) } });
@@ -134,6 +140,7 @@ function batchTitle(batch) {
 function batchView(batch, now) {
   const derived = deriveBatchListing(batch, now);
   const cert = normalizeCert(batch.cert);
+  const evidence = evidenceSummary(batch.costEvidence);
   return {
     batchId: batch.batchId,
     productId: batch.productId,
@@ -146,6 +153,14 @@ function batchView(batch, now) {
     goodQty: batch.goodQty === null || batch.goodQty === undefined ? null : Number(batch.goodQty),
     defectQty: batch.defectQty === null || batch.defectQty === undefined ? null : Number(batch.defectQty),
     completedAt: Number(batch.completedAt) || 0,
+    // 成本与凭证状态（商家可见：自己的申报与平台核验结论；不含任何平台侧估算/基线字段）
+    costCents: Number(batch.costCents) > 0 ? Math.round(Number(batch.costCents)) : null,
+    costEvidence: evidence,
+    costEvidenceStatus: evidence ? evidence.status : 'none',
+    costEvidenceStatusLabel: evidence ? evidence.statusLabel : COST_EVIDENCE_STATUS_LABEL.none,
+    costLocked: batch.status === BATCH_STATUS.done,
+    costLockNotice: batch.status === BATCH_STATUS.done ? '已完工成本锁定，仅档案更正，不重算已锁定补贴' : '',
+    postCompletionEditCount: Array.isArray(batch.postCompletionEdits) ? batch.postCompletionEdits.length : 0,
     lotNo: normalizeLotNo(batch.lotNo),
     sellableQty: derived.sellableQty,
     soldQty: derived.soldQty,
@@ -277,6 +292,13 @@ export async function listProductsForAdmin() {
       emoji: product.emoji || '🛍️',
       categoryId: product.categoryId || '',
       brand: product.brand || '',
+      sellerId: product.sellerId || '',
+      sellerName: product.sellerName || '',
+      priceCents: Math.trunc(Number(product.priceCents) || 0),
+      originPriceCents: Math.trunc(Number(product.originPriceCents) || 0),
+      // 企业上架声明与本地图片：旧商品缺 taxIncluded → null（页面显示「未标注」），不误称不含税
+      taxIncluded: typeof product.taxIncluded === 'boolean' ? product.taxIncluded : null,
+      images: Array.isArray(product.images) ? product.images.filter(Boolean).slice(0, 6) : [],
       specs: specs.map((spec) => ({ id: spec.id || '', label: spec.label || '' })),
       // 老商品（回退 7 行）的 params 没有分组信息 —— 用它区分「CR-05 结构化参数」与「CR-02 派生 7 行」，
       // 页面据此：结构化 → 铺开可编辑行；回退态 → 只给一条空行让 B 端开始录入。
@@ -308,6 +330,22 @@ export async function listProductsForAdmin() {
     // 只统计「有批次或有资料缺失」的商品，避免把 18 条全部铺开
     tasks: adminTodoListSync(now),
     limits: PRODUCT_ADMIN_LIMITS,
+    // R3：当前生产经理/商户的重复失信限制状态（商家可见自身限制：原因与解除日期；不含任何平台观察字段）
+    costRisk: (() => {
+      const r = getMerchantCostRisk(merchantIdOf(guard.user), now);
+      return {
+        restricted: r.restricted,
+        restrictedUntil: r.restrictedUntil,
+        restrictedUntilText: r.restrictedUntil ? shanghaiDayOf(r.restrictedUntil) : '',
+        annualStrikeCount: r.annualStrikeCount,
+        annualLimit: r.annualLimit,
+        restrictionDays: r.restrictionDays,
+        expired: r.expired === true,
+        notice: r.restricted
+    ? '成本凭证受限：自然年内成本凭证核对失败/被驳回（含核验虚报）已累计 ' + r.annualStrikeCount + ' 次（达 ' + r.annualLimit + ' 次触发 ' + r.restrictionDays + ' 天限制）。自报批次成本暂停用于保底至 ' + shanghaiDayOf(r.restrictedUntil) + '，期间不可提交新的成本凭证，且仅平台已核验的批次成本可补；平台人工撤销误判后可提前解除。'
+          : (r.expired ? '此前的自报成本限制期已届满，已自动恢复；自然年内累计失信次数仍保留，再失信会再次触发 ' + r.restrictionDays + ' 天限制。' : ''),
+      };
+    })(),
   });
 }
 
@@ -343,6 +381,38 @@ export async function saveProductProfile(productId, payload = {}) {
   });
 }
 
+/**
+ * 保存企业商品的「展示资料」：含税声明 + 本地图片（售价数值不变、不重算税费）。
+ * 发布入口在需求成交后的商品表单（bounty-product-api.generateProduct）；这里供 B 端商品管理/编辑页回填与修改。
+ * @param {string} productId
+ * @param {{ taxIncluded?:boolean, images?:string[] }} payload
+ */
+export async function saveProductListingMedia(productId, payload = {}) {
+  const guard = await requireFactory();
+  if (guard.error) return guard.error;
+  const products = readProductsRaw();
+  const product = products.find((item) => item && item.id === productId);
+  if (!product) return fail(ERROR_CODES.PRODUCT_NOT_FOUND, MESSAGES_ADMIN.productNotFound);
+  const mediaError = validateListingMediaDraft({ taxIncluded: payload.taxIncluded, images: payload.images });
+  if (mediaError) return fail(ERROR_CODES.INVALID_PARAMS, mediaError.message, { field: mediaError.field });
+  const taxIncluded = typeof payload.taxIncluded === 'boolean'
+    ? payload.taxIncluded
+    : (typeof product.taxIncluded === 'boolean' ? product.taxIncluded : false);
+  const images = payload.images !== undefined
+    ? sanitizeListingImages(payload.images)
+    : (Array.isArray(product.images) ? product.images.slice(0, 6) : []);
+  const saved = await api.updateProductProfile(productId, { taxIncluded, images });
+  if (!saved.ok) return saved;
+  return ok({
+    productId,
+    title: product.title || '',
+    priceCents: Math.trunc(Number(product.priceCents) || 0),
+    taxIncluded,
+    taxIncludedLabel: taxIncluded ? '含税' : '不含税',
+    images,
+  });
+}
+
 /* ------------------------------------------------------------------ *
  * 四、批次货号 / 合格证明 / 上架 / 售出
  * ------------------------------------------------------------------ */
@@ -374,6 +444,267 @@ export function normalizeCostCents(value) {
   return { costCents: cents };
 }
 
+/* ------------------------------------------------------------------ *
+ * 制度 B v2 · 成本凭证（costEvidence）与完工后成本锁定
+ * ------------------------------------------------------------------ */
+const costsOfActor = (user) => String((user && (user.id || user.phone || user.nickname)) || 'factory');
+const merchantIdOf = (user) => String((user && (user.id || user.phone)) || 'factory');
+const merchantNameOf = (user) => String((user && (user.shopName || user.nickname || user.name)) || '生产经理老周');
+function evidenceMetaOf(user, at) {
+  return { at, by: costsOfActor(user), submittedByName: String((user && user.nickname) || ''), merchantId: merchantIdOf(user), merchantName: merchantNameOf(user) };
+}
+/** 对保存前的凭证执行自动核对并决定初始状态：auto_passed / pending / rejected(auto)；失信则记 strike */
+const MERCHANT_SAFE_AUTO_REJECT = {
+  EVIDENCE_SELF_ISSUED: '开票方为商户自身（自开票），凭证无效',
+  INVOICE_DUPLICATE: '发票号/凭证号已在平台其他批次使用（重复票号）',
+  EVIDENCE_DATE_AFTER_COMPLETION: '票据日期晚于完工/参考日',
+  EVIDENCE_DATE_UNREASONABLE: '票据日期超出合理期限（超过 365 天）',
+};
+/** 商家可见的自动拒绝原因：只翻译硬拒绝规则，不暴露平台侧成本偏差/隐形成本等观察措辞 */
+function merchantSafeAutoRejectReason(autoCheck) {
+  const checks = autoCheck && autoCheck.checks && typeof autoCheck.checks === 'object' ? autoCheck.checks : {};
+  const phrases = [];
+  for (const key of Object.keys(checks)) {
+    const chk = checks[key];
+    if (chk && chk.status === 'fail' && MERCHANT_SAFE_AUTO_REJECT[chk.code] && phrases.indexOf(MERCHANT_SAFE_AUTO_REJECT[chk.code]) < 0) phrases.push(MERCHANT_SAFE_AUTO_REJECT[chk.code]);
+  }
+  return '自动核对未通过：' + (phrases.join('；') || '凭证不符合结构化核验要求') + '（凭证已驳回，不计入保底）';
+}
+function assessForBatch(batch, evidence, unitCostCents, at) {
+  const autoCheck = assessEvidenceSubmission({ batch, evidence, unitCostCents, qty: batch && batch.qty, now: at });
+  const next = { ...evidence, autoCheck };
+  if (autoCheck.verdict === 'auto_passed') { next.status = 'auto_passed'; next.rejectedBy = ''; next.rejectReason = ''; }
+  else if (autoCheck.verdict === 'rejected') { next.status = 'rejected'; next.rejectedBy = 'auto'; next.rejectReason = merchantSafeAutoRejectReason(autoCheck); }
+  else { next.status = 'pending'; next.rejectedBy = ''; next.rejectReason = ''; }
+  let risk = null;
+  if (autoCheck.strikeWorthy) risk = recordCostRiskStrike({ evidence: next, batch, autoCheck, kind: 'auto_fail', reason: autoCheck.summary, codes: autoCheck.codes, now: at });
+  return { evidence: next, autoCheck, risk };
+}
+function evidenceNoticeOf(autoCheck, isDone) {
+  if (!autoCheck || autoCheck.verdict === 'needs_manual') return '成本凭证已提交，待平台人工核验；核验通过前不用于保底';
+  if (autoCheck.verdict === 'auto_passed') return '成本凭证自动核对全部通过（待平台人工确认）；确认前不用于保底核算' + (isDone ? '（批次已完工：快照已锁定收入/数量/固定费/封顶档与凭证状态，平台确认通过后按完工锁定快照一次性补算）' : '') + '；若批次已完工且已锁定补算，仍以锁定快照为准';
+  return '自动核对未通过，凭证已记为已驳回且不计入保底：' + String(autoCheck.summary || '').replace(/^自动核对拒绝：/, '');
+}
+function costRiskFailure(risk) {
+  return fail('COST_RISK_RESTRICTED', '因自然年内成本凭证核对失败/被驳回（含核验虚报）已累计 ' + risk.annualStrikeCount + ' 次，您的自报批次成本暂停用于保底至 ' + (risk.restrictedUntil ? shanghaiDayOf(risk.restrictedUntil) : '—') + '（' + risk.restrictionDays + ' 天限制期）；期间不可提交新的成本凭证，且仅平台已核验的批次成本可补。', { restrictedUntil: risk.restrictedUntil, annualStrikeCount: risk.annualStrikeCount, annualLimit: risk.annualLimit });
+}
+function riskViewOf(merchantId, now, lastRisk) {
+  const r = getMerchantCostRisk(merchantId, now);
+  const triggered = Boolean(lastRisk && lastRisk.triggeredRestriction);
+  return { restricted: r.restricted, restrictedUntil: r.restrictedUntil, annualStrikeCount: r.annualStrikeCount, annualLimit: r.annualLimit, restrictionDays: r.restrictionDays, expired: r.expired === true, triggeredRestriction: triggered, notice: r.restricted ? '自报批次成本暂停用于保底至 ' + shanghaiDayOf(r.restrictedUntil) + '（自然年内失信 ' + r.annualStrikeCount + ' 次 / 达 ' + r.annualLimit + ' 次触发 ' + r.restrictionDays + ' 天限制）' : '' };
+}
+
+/**
+ * 解析批次成本入参：
+ *   · costYuan：元（最多两位小数，字符串/数字）→ 转整数分；
+ *   · costCents：已是整数分（正数、整数）→ 原样校验，避免「分被当元」放大 100 倍；
+ *   · 两者都未提供 → null（不改成本）。
+ */
+function parseBatchCostPayload(payload) {
+  if (Object.prototype.hasOwnProperty.call(payload, 'costCents')) {
+    const raw = payload.costCents;
+    if (raw === undefined || raw === null || raw === '') return { provided: true, costCents: null };
+    const n = Number(raw);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n <= 0) return { provided: true, error: '成本（costCents）须为大于 0 的整数分' };
+    return { provided: true, costCents: n };
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'costYuan')) {
+    const parsed = normalizeCostCents(payload.costYuan);
+    if (parsed.error) return { provided: true, error: parsed.error };
+    return { provided: true, costCents: parsed.costCents };
+  }
+  return { provided: false, costCents: null };
+}
+
+/**
+ * 校验并归一成本凭证：type 必须为枚举之一，referenceNo 必填（去空白后非空、≤80 字），note ≤200 字，fileName 只记文件名。
+ * **status 一律为 pending**：商家提交时不能自带 verified / rejected（核验权只在平台 cost-audit-api）。
+ * @returns {{evidence:object}|{error:string, field?:string}}
+ */
+export function normalizeCostEvidence(raw, meta = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: '请选择成本凭证类型并填写凭证号及结构化凭证字段（开票方/日期/金额/数量/单位）', field: 'costEvidence' };
+  }
+  const type = String(raw.type || '').trim();
+  if (COST_EVIDENCE_TYPES.indexOf(type) < 0) {
+    return { error: '成本凭证类型非法，可选：' + COST_EVIDENCE_TYPES.map((t) => COST_EVIDENCE_TYPE_LABEL[t] + '(' + t + ')').join(' / '), field: 'costEvidence.type' };
+  }
+  const referenceNo = String(raw.referenceNo === null || raw.referenceNo === undefined ? '' : raw.referenceNo).trim();
+  if (!referenceNo) return { error: '凭证号 referenceNo 必填（如采购发票号 / 报工单号 / 工资表编号）', field: 'costEvidence.referenceNo' };
+  if (referenceNo.length > 80) return { error: '凭证号不能超过 80 个字符', field: 'costEvidence.referenceNo' };
+  // R3 结构化字段：发票号（采购发票必填；其他类型可留空，自动以凭证号作为唯一性键）
+  const invoiceNo = String(raw.invoiceNo === null || raw.invoiceNo === undefined ? '' : raw.invoiceNo).trim();
+  if (type === 'purchase-invoice' && !invoiceNo) return { error: '采购发票必须填写发票号 invoiceNo（平台内唯一，不可重复使用）', field: 'costEvidence.invoiceNo' };
+  if (invoiceNo.length > 80) return { error: '发票号不能超过 80 个字符', field: 'costEvidence.invoiceNo' };
+  const issuerName = String(raw.issuerName === null || raw.issuerName === undefined ? '' : raw.issuerName).trim();
+  if (!issuerName) return { error: '开票方 / 出具方名称 issuerName 必填（不得与商户名相同）', field: 'costEvidence.issuerName' };
+  if (issuerName.length > 80) return { error: '开票方名称不能超过 80 个字符', field: 'costEvidence.issuerName' };
+  const invoiceDate = parseEvidenceDate(raw.invoiceDate);
+  if (invoiceDate === null) return { error: '票据日期 invoiceDate 必填且须为有效日期（YYYY-MM-DD）', field: 'costEvidence.invoiceDate' };
+  let amountCents = null;
+  if (raw.amountCents !== undefined && raw.amountCents !== null && raw.amountCents !== '') {
+    const n = Number(raw.amountCents);
+    if (Number.isFinite(n) && Number.isInteger(n) && n > 0) amountCents = n;
+  } else if (raw.amountYuan !== undefined && raw.amountYuan !== null && raw.amountYuan !== '') {
+    const parsedAmount = normalizeCostCents(raw.amountYuan);
+    if (parsedAmount.costCents) amountCents = parsedAmount.costCents;
+  }
+  if (amountCents === null) return { error: '凭证金额 amountCents 必填且须为大于 0 的整数分（页面按元填写后自动换算）', field: 'costEvidence.amountCents' };
+  const quantity = Number(raw.quantity);
+  if (raw.quantity === null || raw.quantity === undefined || raw.quantity === '' || !Number.isFinite(quantity) || quantity <= 0) {
+    return { error: '凭证数量 quantity 必填且须大于 0（按凭证单位填写，如 8 件 / 40 kg / 8 罐）', field: 'costEvidence.quantity' };
+  }
+  const unit = String(raw.unit === null || raw.unit === undefined ? '' : raw.unit).trim();
+  if (!unit) return { error: '凭证单位 unit 必填（如 件 / kg / 罐 / 盒 / 只）', field: 'costEvidence.unit' };
+  if (unit.length > 12) return { error: '凭证单位不能超过 12 个字符', field: 'costEvidence.unit' };
+  const note = raw.note === null || raw.note === undefined ? '' : String(raw.note).trim();
+  if (note.length > 200) return { error: '凭证备注不能超过 200 个字符', field: 'costEvidence.note' };
+  let fileName = raw.fileName === null || raw.fileName === undefined ? '' : String(raw.fileName).trim();
+  if (/^data:|;base64,/i.test(fileName)) return { error: '凭证附件只登记文件名，不接受文件内容 / base64', field: 'costEvidence.fileName' };
+  fileName = fileName.replace(/\\/g, '/').split('/').pop() || '';
+  if (fileName.length > 120) return { error: '凭证附件文件名不能超过 120 个字符', field: 'costEvidence.fileName' };
+  const at = Number(meta.at) || Date.now();
+  return {
+    evidence: {
+      type,
+      referenceNo,
+      invoiceNo,
+      issuerName,
+      invoiceDate,
+      amountCents,
+      quantity: Math.round(quantity * 1000) / 1000,
+      unit,
+      ...(note ? { note } : {}),
+      ...(fileName ? { fileName } : {}),
+      submittedAt: at,
+      submittedBy: String(meta.by || 'factory'),
+      submittedByName: String(meta.submittedByName || ''),
+      merchantId: String(meta.merchantId || meta.by || 'factory'),
+      merchantName: String(meta.merchantName || ''),
+      status: 'pending',
+    },
+  };
+}
+
+/** 对外（商家侧）可读的凭证摘要：状态/类型/凭证号/备注/附件名/提交与核验时间/驳回原因；不含任何平台内部估算 */
+export function evidenceSummary(evidence) {
+  if (!evidence || typeof evidence !== 'object') return null;
+  const status = ['pending', 'auto_passed', 'verified', 'rejected'].indexOf(evidence.status) >= 0 ? evidence.status : 'pending';
+  return {
+    type: String(evidence.type || ''),
+    typeLabel: COST_EVIDENCE_TYPE_LABEL[evidence.type] || String(evidence.type || ''),
+    referenceNo: String(evidence.referenceNo || ''),
+    invoiceNo: String(evidence.invoiceNo || ''),
+    issuerName: String(evidence.issuerName || ''),
+    invoiceDate: evidence.invoiceDate ? Number(evidence.invoiceDate) : null,
+    invoiceDateText: evidence.invoiceDate ? shanghaiDayOf(evidence.invoiceDate) : '',
+    amountCents: evidence.amountCents !== undefined && Number.isFinite(Number(evidence.amountCents)) ? Math.round(Number(evidence.amountCents)) : null,
+    quantity: evidence.quantity !== undefined && Number.isFinite(Number(evidence.quantity)) ? Number(evidence.quantity) : null,
+    unit: String(evidence.unit || ''),
+    note: String(evidence.note || ''),
+    fileName: String(evidence.fileName || ''),
+    status,
+    statusLabel: COST_EVIDENCE_STATUS_LABEL[status] || '待核验',
+    submittedAt: Number(evidence.submittedAt) || 0,
+    submittedBy: String(evidence.submittedBy || ''),
+    verifiedAt: evidence.verifiedAt ? Number(evidence.verifiedAt) : null,
+    verifiedBy: evidence.verifiedBy ? String(evidence.verifiedBy) : '',
+    rejectReason: String(evidence.rejectReason || ''),
+    rejectedBy: String(evidence.rejectedBy || ''),
+  };
+}
+
+/**
+ * 完工后成本/凭证改动档案记录（只增不改；仅平台监督队列可见，商家接口不返回本数组）：
+ * 记录时间、旧/新成本、新旧凭证摘要；明确 effect='archive-only'（不重算已锁定补贴）。
+ */
+function buildCostEditRecord(batch, newCostCents, newEvidence, at, by) {
+  const oldCost = Number(batch.costCents) > 0 ? Math.round(Number(batch.costCents)) : null;
+  const nextCost = Number(newCostCents) > 0 ? Math.round(Number(newCostCents)) : null;
+  const oldEv = evidenceSummary(batch.costEvidence);
+  const newEv = evidenceSummary(newEvidence);
+  const fingerprint = (ev) => (ev ? JSON.stringify([ev.type, ev.referenceNo, ev.note || '', ev.fileName || '']) : '');
+  const costChanged = oldCost !== nextCost;
+  const evidenceChanged = fingerprint(oldEv) !== fingerprint(newEv);
+  if (!costChanged && !evidenceChanged) return null;
+  const snap = batch.economicsSnapshot && typeof batch.economicsSnapshot === 'object' ? batch.economicsSnapshot : null;
+  return {
+    at,
+    by: String(by || 'factory'),
+    oldCostCents: oldCost,
+    newCostCents: nextCost,
+    costChanged,
+    evidenceChanged,
+    evidence: newEvidence ? { ...newEvidence } : null,
+    oldEvidence: oldEv,
+    deltaCents: (nextCost || 0) - (oldCost || 0),
+    effect: 'archive-only',
+    subsidyEffect: 'none',
+    snapshotPolicyVersion: snap ? String(snap.policyVersion || '') : '',
+    snapshotLockedSubsidyCents: snap && Number.isFinite(Number(snap.subsidyCents)) ? Number(snap.subsidyCents) : null,
+    notice: '已完工成本锁定，仅档案更正，不重算已锁定补贴',
+  };
+}
+
+/**
+ * 录入 / 修改批次成本与凭证（新流程：可在待排产 / 生产中 / 已完工任意未取消阶段提交，平台核验通过后才可信）：
+ *   · costCents / costYuan 必填且 > 0；
+ *   · costEvidence 必填（type 枚举 + referenceNo 必填），提交后 status='pending'；
+ *   · 已完工批次先冻结快照；成本/凭证改动写入 postCompletionEdits（仅档案，不改 economicsSnapshot，不重算补贴）。
+ */
+export async function saveBatchCost(batchId, payload = {}) {
+  const guard = await requireFactory();
+  if (guard.error) return guard.error;
+  const found = findBatch(batchId);
+  if (!found.batch) return fail('BATCH_NOT_FOUND', MESSAGES_ADMIN.batchNotFound);
+  if ((found.batch.__key || STORAGE_KEYS.factoryBatches) !== STORAGE_KEYS.factoryBatches) {
+    return fail('FORBIDDEN', '种子销售批次不支持录入生产成本凭证，请在生产批次录入');
+  }
+  if (found.batch.status === BATCH_STATUS.canceled) {
+    return fail('INVALID_STATE', '已取消的批次不能录入生产成本');
+  }
+  const parsed = parseBatchCostPayload(payload);
+  if (!parsed.provided) return fail(ERROR_CODES.INVALID_PARAMS, '请填写批次生产成本', { field: 'costCents' });
+  if (parsed.error) return fail(ERROR_CODES.INVALID_PARAMS, parsed.error, { field: 'costCents' });
+  if (parsed.costCents === null) return fail(ERROR_CODES.INVALID_PARAMS, '请填写大于 0 的批次生产成本', { field: 'costCents' });
+  const at = Date.now();
+  const by = costsOfActor(guard.user);
+  const mId = merchantIdOf(guard.user);
+  const riskNow = getMerchantCostRisk(mId, at);
+  if (riskNow.restricted) return costRiskFailure(riskNow);
+  const checked = normalizeCostEvidence(payload.costEvidence, evidenceMetaOf(guard.user, at));
+  if (checked.error) return fail('COST_EVIDENCE_REQUIRED', '录入批次成本必须提交成本凭证：' + checked.error, { field: checked.field || 'costEvidence' });
+  const isDone = found.batch.status === BATCH_STATUS.done;
+  // 已完工批次：先把可能存在的旧批快照冻结（避免本次改成本影响历史补贴），再写档案
+  if (isDone) await freezeLegacySnapshots();
+  const fresh = findBatch(batchId).batch || found.batch;
+  const now = Date.now();
+  // R3 自动核对（金额/数量单位/日期/票号唯一/开票方/成本偏差）决定状态并可能记失信
+  const assessed = assessForBatch(fresh, checked.evidence, parsed.costCents, now);
+  const finalEvidence = assessed.evidence;
+  const next = { ...fresh, costCents: parsed.costCents, costEvidence: finalEvidence, updatedAt: now };
+  let edit = null;
+  if (isDone) {
+    edit = buildCostEditRecord(fresh, parsed.costCents, finalEvidence, now, by);
+    if (edit) next.postCompletionEdits = [...(Array.isArray(fresh.postCompletionEdits) ? fresh.postCompletionEdits : []), edit];
+  }
+  writeBatch(batchId, next);
+  const autoNotice = evidenceNoticeOf(assessed.autoCheck, isDone);
+  const notice = isDone ? '已完工成本锁定，仅档案更正，不重算已锁定补贴；' + autoNotice : autoNotice;
+  return ok({
+    batch: batchView(next, now),
+    costCents: parsed.costCents,
+    costEvidence: evidenceSummary(finalEvidence),
+    autoCheck: { verdict: assessed.autoCheck.verdict, codes: assessed.autoCheck.codes, summary: assessed.autoCheck.summary, strikeWorthy: assessed.autoCheck.strikeWorthy },
+    evidenceNotice: autoNotice,
+    costRisk: riskViewOf(mId, now, assessed.risk),
+    costLocked: isDone,
+    costLockNotice: isDone ? '已完工成本锁定，仅档案更正，不重算已锁定补贴' : '',
+    notice,
+    postCompletionEdit: Boolean(edit),
+  });
+}
+
 export async function saveBatchLot(batchId, payload = {}) {
   const guard = await requireFactory();
   if (guard.error) return guard.error;
@@ -393,22 +724,61 @@ export async function saveBatchLot(batchId, payload = {}) {
     });
   }
 
-  // 生产成本（可选）：与货号/证明同一条保存链路；不填 → null
+  // 生产成本（可选字段）：只有显式提交 costCents / costYuan 时才走成本链路 ——
+  //   v2：任何成本录入/修改都必须同时提交合法 costEvidence（pending），否则拒绝保存成本；
+  //   只保存货号（不带成本字段）不受影响。已完工批次先冻结快照，成本改动仅记入 postCompletionEdits 档案。
+  const parsedCost = parseBatchCostPayload(payload);
+  const costProvided = parsedCost.provided;
   let costCents = found.batch.costCents === undefined ? null : found.batch.costCents;
-  if (Object.prototype.hasOwnProperty.call(payload, 'costCents')) {
-    const parsed = normalizeCostCents(payload.costCents);
-    if (parsed.error) return fail(ERROR_CODES.INVALID_PARAMS, parsed.error, { field: 'costCents' });
-    costCents = parsed.costCents;
-  } else if (Object.prototype.hasOwnProperty.call(payload, 'costYuan')) {
-    const parsed = normalizeCostCents(payload.costYuan);
-    if (parsed.error) return fail(ERROR_CODES.INVALID_PARAMS, parsed.error, { field: 'costCents' });
-    costCents = parsed.costCents;
+  let newEvidence = found.batch.costEvidence || null;
+  const by = costsOfActor(guard.user);
+  const mId = merchantIdOf(guard.user);
+  let edit = null;
+  let fresh = found.batch;
+  let autoCheck = null;
+  let riskResult = null;
+  if (costProvided) {
+    if (parsedCost.error) return fail(ERROR_CODES.INVALID_PARAMS, parsedCost.error, { field: 'costCents' });
+    costCents = parsedCost.costCents;
+    const at0 = Date.now();
+    const riskNow = getMerchantCostRisk(mId, at0);
+    if (riskNow.restricted) return costRiskFailure(riskNow);
+    const checked = normalizeCostEvidence(payload.costEvidence, evidenceMetaOf(guard.user, at0));
+    if (checked.error) {
+      return fail('COST_EVIDENCE_REQUIRED', '录入或修改批次成本必须提交成本凭证：' + checked.error, { field: checked.field || 'costEvidence' });
+    }
+    // 已完工：先冻结历史快照（含旧成本时的补贴口径），再写成本档案
+    await freezeLegacySnapshots();
+    fresh = findBatch(batchId).batch || found.batch;
+    const assessed = assessForBatch(fresh, checked.evidence, parsedCost.costCents, at0);
+    newEvidence = assessed.evidence;
+    autoCheck = assessed.autoCheck;
+    riskResult = assessed.risk;
   }
-
   const at = Date.now();
-  const next = withBatchListing({ ...found.batch, lotNo, costCents, updatedAt: at }, at);
-  writeBatch(batchId, next);
-  return ok({ batch: batchView(next, at), lotNo, costCents });
+  const base = withBatchListing({ ...fresh, lotNo, ...(costProvided ? { costCents, costEvidence: newEvidence } : {}), updatedAt: at }, at);
+  if (costProvided && fresh.status === BATCH_STATUS.done) {
+    edit = buildCostEditRecord(fresh, costCents, newEvidence, at, by);
+    if (edit) base.postCompletionEdits = [...(Array.isArray(fresh.postCompletionEdits) ? fresh.postCompletionEdits : []), edit];
+  }
+  writeBatch(batchId, base);
+  const isDone = fresh.status === BATCH_STATUS.done;
+  const autoNotice = costProvided ? evidenceNoticeOf(autoCheck, isDone) : '';
+  const lockNotice = costProvided && isDone ? '已完工成本锁定，仅档案更正，不重算已锁定补贴' : '';
+  const notice = lockNotice ? lockNotice + '；' + autoNotice : autoNotice;
+  return ok({
+    batch: batchView(base, at),
+    lotNo,
+    costCents,
+    costEvidence: evidenceSummary(newEvidence),
+    autoCheck: autoCheck ? { verdict: autoCheck.verdict, codes: autoCheck.codes, summary: autoCheck.summary, strikeWorthy: autoCheck.strikeWorthy } : null,
+    evidenceNotice: autoNotice,
+    costRisk: riskViewOf(mId, at, riskResult),
+    costLocked: isDone,
+    costLockNotice: lockNotice,
+    notice,
+    postCompletionEdit: Boolean(edit),
+  });
 }
 
 /**
@@ -575,8 +945,10 @@ export async function adminTodoList() {
 export const productAdminApi = {
   listProductsForAdmin,
   saveProductProfile,
+  saveProductListingMedia,
   saveProductionProfile,
   saveBatchLot,
+  saveBatchCost,
   saveBatchCert,
   publishBatch,
   recordBatchSale,

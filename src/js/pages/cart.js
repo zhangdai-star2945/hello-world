@@ -20,7 +20,6 @@ import {
   LIMITS,
   MESSAGES,
   PAYMENT_NOTICE,
-  PAYMENT_TOAST,
   classifyCartLines,
 } from '../core/constants.js';
 import { deliveryPromiseText } from '../core/domain.js';
@@ -30,6 +29,7 @@ import { h, qs, qsa, on, clear } from '../core/dom.js';
 import api from '../api/mock-api.js';
 import templateApi from '../api/template-api.js';
 import addressApi from '../api/address-api.js';
+import paymentApi from '../api/payment-api.js';
 import toast from '../components/toast.js';
 import modal from '../components/modal.js';
 import { renderField, setFieldError, getFieldValue, focusField } from '../components/field.js';
@@ -516,20 +516,22 @@ export function mount(el, params = {}, ctx = {}) {
         if (!nameCheck.ok) return focusField(nameField), false;
         if (!phoneCheck.ok) return focusField(phoneField), false;
         if (!addressCheck.ok) return focusField(addressField), false;
-        const result = await api.createOrder({
-          receiver: { name: getFieldValue(nameField), phone: getFieldValue(phoneField), address: getFieldValue(addressField) },
+        // 支付选择（演示）：校验通过后只生成支付草稿并进入支付方式选择页；此时不建单、不扣库存、不动购物车
+        const receiver = { name: getFieldValue(nameField), phone: getFieldValue(phoneField), address: getFieldValue(addressField) };
+        const userId = (me && me.id) || (store && store.getState().user && store.getState().user.id) || '';
+        const draftResult = paymentApi.createDraft({
+          userId,
+          receiver,
+          lines: totals.selectedLines,
+          totals,
+          products,
         });
-        if (!result.ok) {
-          dialog.setError(result.error.message);
+        if (!draftResult.ok) {
+          dialog.setError(draftResult.error.message);
           return false;
         }
-        if (store) store.setCart(result.data.lines, result.data.totals);
-        toast.success(PAYMENT_TOAST);
-        // 落点用「全部」：新订单排在最前，且不隐藏示例订单。
-        // 若落 ?status=paid，真实的 URL 状态筛选（CR02-12）会只显示 1 张卡，
-        // 与既有断言 .qa/probe.mjs:249/250「示例 2 条 + 新下单 1 条 = 3 张卡」冲突（RUL-19：既有断言不得削弱）。
-        // 已作为调整点上报主代理。
-        navigate('#/orders');
+        toast.info('请选择支付方式并确认（演示：不真实扣款）');
+        navigate('#/pay/' + encodeURIComponent(draftResult.draft.id));
         return true;
       },
     });

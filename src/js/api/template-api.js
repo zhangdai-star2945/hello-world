@@ -11,6 +11,8 @@
 import { STORAGE_KEYS } from '../core/constants.js';
 import { local } from './storage.js';
 import api from './mock-api.js';
+import planApi from './plan-api.js';
+import { TEMPLATE_ATTRIBUTION_PREFIX } from './consumer-eligibility-api.js';
 import {
   TEMPLATE_LIMITS,
   applySummary,
@@ -40,6 +42,57 @@ function readAll(userId) {
 
 function writeAll(userId, list) {
   local.set(keyOf(userId), (Array.isArray(list) ? list : []).slice(0, TEMPLATE_LIMITS.countMax));
+}
+
+/* ------------------------------------------------------------------ *
+ * 清单归因（R4 · 长期自用资格唯一清单侧依据）
+ * 存储：sxg:template-attribution:<userId> = 追加式记录数组（最新在后，上限 TEMPLATE_ATTRIBUTION_MAX 条）
+ *   { templateId, templateName, templateCreatedAt, appliedAt, itemsSnapshot:[{productId,specId,qty}], source }
+ * source：created（创建清单）| apply-cart（加入购物车成功）| use-for-plan（用于定期购）| weekly-auto-plan（一键转每周自动，ok 即记录）
+ * 口径：每次「创建/成功应用」都追加一条带 appliedAt 的归因快照（保留历史时间锚点，便于后续多笔真实订单分别匹配）；
+ *       归因本身不构成资格，只有其后真实已支付未全额退款订单行覆盖快照才计数；useCount 仅展示，不参与资格。
+ * ------------------------------------------------------------------ */
+export { TEMPLATE_ATTRIBUTION_PREFIX };
+export const TEMPLATE_ATTRIBUTION_MAX = 300;
+const attributionKeyOf = (userId) => TEMPLATE_ATTRIBUTION_PREFIX + userId;
+
+/** 只读：某用户的全部清单归因记录（按写入顺序，旧→新） */
+export function readTemplateAttributions(userId) {
+  const uid = String(userId || '');
+  if (!uid) return [];
+  const raw = local.get(attributionKeyOf(uid), []);
+  return Array.isArray(raw) ? raw.filter((item) => item && typeof item === 'object') : [];
+}
+
+function attributionSnapshot(items) {
+  return (Array.isArray(items) ? items : []).map((item) => ({
+    productId: String((item && item.productId) || '').trim(),
+    specId: String((item && item.specId) || '').trim(),
+    qty: Math.max(1, Math.trunc(Number(item && item.qty) || 1)),
+  }));
+}
+
+/**
+ * 追加一条清单归因记录（同步；仅在用户已登录且确有清单时调用）。
+ * 若同一模板本次 itemsSnapshot 与最近一条不同：仍追加新记录（快照随实际应用的可购行更新），旧记录保留供历史订单匹配。
+ */
+export function recordTemplateAttribution(userId, template, snapshot, source = 'apply', now = Date.now()) {
+  const uid = String(userId || '');
+  if (!uid || !template || !template.id) return null;
+  const at = Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : Date.now();
+  const createdAt = Number(template.createdAt);
+  const record = {
+    templateId: String(template.id),
+    templateName: String(template.name || ''),
+    templateCreatedAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : at,
+    appliedAt: at,
+    itemsSnapshot: attributionSnapshot(snapshot),
+    source: String(source || 'apply'),
+  };
+  const list = readTemplateAttributions(uid);
+  list.push(record);
+  local.set(attributionKeyOf(uid), list.slice(-TEMPLATE_ATTRIBUTION_MAX));
+  return record;
 }
 
 /** 列出我的清单（最近使用优先，其次更新时间） */
@@ -119,6 +172,8 @@ export async function createTemplate(payload = {}) {
     lastUsedAt: null,
   };
   writeAll(userId, [template].concat(list));
+  // R4：创建清单即写一条归因（appliedAt=createdAt；之后订单须晚于它并覆盖清单条目）
+  recordTemplateAttribution(userId, template, template.items, 'created', now);
   return ok({ template });
 }
 
@@ -192,7 +247,7 @@ export async function previewTemplate(id) {
 export async function applyTemplateToCart(id) {
   const preview = await previewTemplate(id);
   if (!preview.ok) return preview;
-  const { rows, summary } = preview.data;
+  const { template, rows, summary } = preview.data;
   if (summary.allUnavailable) {
     return fail('TEMPLATE_EMPTY', '该清单内商品均已不可购买');
   }
@@ -207,7 +262,11 @@ export async function applyTemplateToCart(id) {
     if (result.ok) added.push({ ...row, addedQty: row.addQty });
     else failed.push({ ...row, message: result.error.message });
   }
-  if (added.length) await markUsed(id);
+  if (added.length) {
+    await markUsed(id);
+    // R4：按本次真实加入购物车的可购行（数量=实际加入数量）写归因快照
+    recordTemplateAttribution(currentUserId(), template, added.map((row) => ({ productId: row.productId, specId: row.specId, qty: row.addedQty || row.addQty })), 'apply-cart');
+  }
   return ok({ added, failed, summary });
 }
 
@@ -215,7 +274,7 @@ export async function applyTemplateToCart(id) {
 export async function useTemplateForPlan(id) {
   const preview = await previewTemplate(id);
   if (!preview.ok) return preview;
-  const { rows, summary } = preview.data;
+  const { template, rows, summary } = preview.data;
   if (summary.allUnavailable) {
     return fail('TEMPLATE_EMPTY', '该清单内商品均已不可购买');
   }
@@ -224,7 +283,69 @@ export async function useTemplateForPlan(id) {
     .map((row) => ({ productId: row.productId, specId: row.specId, qty: row.addQty }));
   if (!items.length) return fail('TEMPLATE_EMPTY', '该清单内商品均已不可购买');
   await markUsed(id);
+  // R4：用于定期购成功 → 记归因（数量=可购行夹取后的数量）
+  recordTemplateAttribution(currentUserId(), template, items, 'use-for-plan');
   return ok({ items, rows, summary });
+}
+
+/**
+ * 清单复购 · 一键设为每周自动定期购（消费者保障）
+ * 对清单内「当前可购」的每个 SKU 创建无条件 + 自动下单 + 每周计划：
+ * - 预算/自动上限 = 当期目录（规格）价 × 数量（保价上限口径；可随时在定期购页暂停/取消）；
+ * - 若清单内商品全部不可购 → 返回 TEMPLATE_EMPTY 错误提示；
+ * - 已存在相同的每周无条件自动计划 / 清单内重复 / 达计划上限 → 由 plan-api 跳过并带原因说明；
+ * - 仅当确实创建出新计划才记一次清单使用（useCount+1），避免重复点击虚增复购次数。
+ */
+export async function createWeeklyAutoPlansFromTemplate(id) {
+  const preview = await previewTemplate(id);
+  if (!preview.ok) return preview;
+  const { template, rows, summary } = preview.data;
+  const allRows = Array.isArray(rows) ? rows : [];
+  const available = allRows.filter((row) => row.addQty > 0);
+  if (summary.allUnavailable || !available.length) {
+    return fail('TEMPLATE_EMPTY', '该清单内商品当前均不可购买，无法创建每周自动定期购');
+  }
+  const result = await planApi.createAutoPlansFromTemplateItems(
+    available.map((row) => ({
+      productId: row.productId,
+      specId: row.specId,
+      qty: row.addQty,
+      titleSnapshot: row.titleSnapshot,
+      currentUnitPriceCents: row.currentUnitPriceCents,
+    })),
+    { templateId: id, templateName: template.name },
+  );
+  if (!result.ok) return result;
+  // R4：一键转每周自动定期购（成功应用清单）→ 记归因；即使本次因重复跳过未新建计划，也保留这次应用的时间锚点；
+  // 归因本身不产生资格，仍须其后真实已支付订单行覆盖快照（plan 来源的自动订单满足条件同样可计入清单复购）。
+  recordTemplateAttribution(currentUserId(), template, available.map((row) => ({ productId: row.productId, specId: row.specId, qty: row.addQty })), 'weekly-auto-plan');
+  const skipped = (result.data.skipped || []).slice();
+  for (const row of allRows) {
+    if (row.addQty > 0) continue;
+    skipped.push({
+      productId: row.productId,
+      specId: row.specId || '',
+      title: row.titleSnapshot || row.productId,
+      reason: '当前不可购买：' + (row.message || '已下架或售罄'),
+    });
+  }
+  const failed = result.data.failed || [];
+  const createdCount = result.data.createdCount;
+  if (createdCount > 0) await markUsed(id);
+  const parts = [];
+  if (createdCount > 0) parts.push('已创建 ' + createdCount + ' 个每周自动定期购计划');
+  else if (skipped.length) parts.push('未新建计划：' + skipped[0].reason + (skipped.length > 1 ? ' 等 ' + skipped.length + ' 项' : ''));
+  if (createdCount > 0 && skipped.length) parts.push('跳过 ' + skipped.length + ' 项（' + skipped[0].reason + '）');
+  if (failed.length) parts.push(failed.length + ' 项失败（' + failed[0].reason + '）');
+  return ok({
+    createdCount,
+    created: result.data.created || [],
+    skipped,
+    failed,
+    requested: result.data.requested,
+    templateId: id,
+    message: parts.join('；') || result.data.message || '清单内没有可创建的商品',
+  });
 }
 
 /** 记录一次使用（useCount / lastUsedAt） */
@@ -257,7 +378,12 @@ export const templateApi = {
   previewTemplate,
   applyTemplateToCart,
   useTemplateForPlan,
+  createWeeklyAutoPlansFromTemplate,
   markUsed,
+  recordTemplateAttribution,
+  readTemplateAttributions,
+  TEMPLATE_ATTRIBUTION_MAX,
+  TEMPLATE_ATTRIBUTION_PREFIX,
 };
 
 export default templateApi;

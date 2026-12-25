@@ -20,6 +20,10 @@ import demandCompliance from '../components/demand-compliance.js';
 import { formatCertDate, listingStatusLabel } from '../core/domain.js';
 import { BATCH_STATUS } from '../core/production.js';
 import { LISTING_STATUS, LISTING_STATUS_TONE, MESSAGES } from '../core/constants.js';
+import { COST_EVIDENCE_TYPES, COST_EVIDENCE_TYPE_LABEL } from '../core/production-economics.js';
+import listingImageUpload from '../components/listing-image-upload.js';
+import { taxIncludedLabel, taxIncludedTone } from '../core/listing-media.js';
+import { formatCents } from '../core/money.js';
 
 const T = MESSAGES.productsAdmin;
 const TONE = (status) => LISTING_STATUS_TONE[status] || 'muted';
@@ -33,6 +37,10 @@ export function render() {
     { class: 'page__content products-admin-page', 'data-role': 'products-admin-page' },
     h('h1', { class: 'page__title' }, T.title),
     h('p', { class: 'admin-lead' }, T.lead),
+    h('p', { class: 'admin-hint', 'data-role': 'cost-supervision-entry' },
+      '成本凭证提交后由平台核验；已完工批次的补贴口径在完工时锁定，之后修改成本仅作档案更正。',
+      h('a', { class: 'admin-link', href: '#/cost-supervision' }, '平台成本监督（演示入口）')),
+    h('div', { class: 'admin-cost-risk', 'data-role': 'cost-risk-banner', hidden: true, role: 'status', style: 'border:1px solid #d97706;background:#fffbeb;color:#7c2d12;border-radius:10px;padding:10px 14px;margin:10px 0;font-weight:600;line-height:1.6;' }),
 
     // ① 待办（置顶）
     h(
@@ -66,6 +74,38 @@ export function render() {
         { class: 'field admin-pick' },
         h('span', { class: 'field__label' }, T.pickProduct),
         h('select', { class: 'input', 'data-role': 'product-select', 'data-action': 'pick-product' }, h('option', null, '加载中…')),
+      ),
+      // 企业商品展示资料：售价后含税选择框 + 本地图片上传/预览/删除（发布入口在需求成交后的商品表单，这里可编辑回显）
+      h(
+        'section',
+        { class: 'admin-listing-media', 'data-role': 'admin-listing-media' },
+        h(
+          'div',
+          { class: 'section__head' },
+          h('h3', { class: 'section__title' }, '售价与展示（含税声明 / 商品图片）'),
+          h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-action': 'save-admin-media' }, '保存含税与图片'),
+        ),
+        h(
+          'div',
+          { class: 'admin-listing-media__price', 'data-role': 'admin-price-row' },
+          h('span', null, '售价：', h('span', { class: 'price', 'data-role': 'admin-price' }, '—')),
+          h(
+            'label',
+            { class: 'tax-toggle tax-toggle--inline', 'data-role': 'admin-tax-toggle' },
+            h('input', { type: 'checkbox', 'data-field': 'admin-tax-included', 'data-role': 'admin-tax-included' }),
+            h('span', null, '含税'),
+          ),
+          h('span', { class: 'tax-tag tax-tag--unmarked', 'data-role': 'admin-tax-current' }, '未标注'),
+          h('span', { class: 'tax-inline-hint' }, '紧邻售价：仅企业声明与展示，不改变售价数值、不重算税费；旧商品保存前为「未标注」'),
+        ),
+        h(
+          'div',
+          { class: 'field listing-media-field' },
+          h('span', { class: 'field__label' }, '商品图片（选填，最多 6 张，JPG/PNG/WEBP，单张自动压缩 ≤500KB；仅本机保存、不上传云端）'),
+          listingImageUpload.render({ name: 'admin' }),
+        ),
+        h('p', { class: 'tax-inline-hint', 'data-role': 'admin-media-hint' }, ''),
+        h('div', { class: 'admin-product-list', 'data-role': 'admin-product-list' }, h('p', { class: 'admin-hint' }, '加载中…')),
       ),
       h('p', { class: 'admin-hint', 'data-role': 'params-fallback', hidden: true },
         '这个商品还没有结构化参数，当前商详回退为默认 7 行；在下面添加参数后保存即可切换为分组展示。'),
@@ -270,45 +310,26 @@ function certFormNode(batch) {
   );
 }
 
-/** 一个批次的卡片 */
-function batchNode(batch) {
-  const done = batch.status === BATCH_STATUS.done;
-  const soldOut = batch.listing === LISTING_STATUS.soldOut;
+/** 成本凭证录入区（类型 / 凭证号必填 / 备注 / 附件文件名）+ 状态展示 + 已完工锁定说明 */
+function costEditorNode(batch, done, canceled) {
+  if (canceled) return null;
+  const ev = batch.costEvidence && typeof batch.costEvidence === 'object' ? batch.costEvidence : null;
+  const statusText = ev
+    ? '凭证状态：' + (ev.statusLabel || '待核验')
+      + (ev.status === 'verified' ? ' · 已核验通过，可作为保底成本依据'
+        : ev.status === 'auto_passed' ? ' · 自动核对全部通过（待平台人工确认；确认前不用于保底，确认通过后按完工锁定快照一次性补算）'
+          : ev.status === 'rejected' ? ' · 驳回原因：' + (ev.rejectReason || '—') + '（不发放补贴，可重新提交凭证）'
+            : ' · 待平台人工核验；核验通过前不作为保底依据')
+    : '尚未提交成本凭证：未核验的自报成本不参与保底。';
+  const dateValue = ev && ev.invoiceDate ? (ev.invoiceDateText || '') : '';
   return h(
-    'article',
-    { class: cls('admin-batch', 'admin-batch--' + (batch.listing || 'not-ready')), dataset: { id: batch.batchId, listing: batch.listing || 'not-ready' } },
+    'div',
+    { class: 'admin-batch__cost', 'data-role': 'cost-editor' },
     h(
       'div',
-      { class: 'admin-batch__head' },
-      h('span', { class: 'admin-batch__emoji', 'aria-hidden': 'true' }, batch.emoji || '🛍️'),
-      h(
-        'div',
-        { class: 'admin-batch__ident' },
-        h('p', { class: 'admin-batch__title' }, batch.title + (batch.specLabel ? ' · ' + batch.specLabel : '')),
-        h('p', { class: 'admin-batch__id' }, batch.batchId),
-      ),
-      h('span', { class: cls('tag', 'tag--' + TONE(batch.listing)) }, batch.listingLabel || listingStatusLabel(batch.listing)),
-    ),
-    h(
-      'p',
-      { class: 'admin-batch__facts' },
-      T.sellableQty + ' ' + batch.sellableQty + ' 件 · ' + T.soldQty + ' ' + batch.soldQty + ' 件'
-      + (done ? '' : ' · 尚未完工入库'),
-    ),
-    // 货号
-    h(
-      'div',
-      { class: 'admin-batch__lot' },
-      h('label', { class: 'field' }, h('span', { class: 'field__label' }, T.lotNo),
-        h('input', { class: 'input', type: 'text', 'data-field': 'lot-no', value: batch.lotNo || '', placeholder: T.lotNoPlaceholder })),
-      h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'save-lot', 'data-id': batch.batchId }, T.saveLot),
-    ),
-    // 生产成本（随该批次上传；展示在商详售价下方，不填则不展示）
-    h(
-      'div',
-      { class: 'admin-batch__cost' },
+      { class: 'admin-cost__grid' },
       h('label', { class: 'field' },
-        h('span', { class: 'field__label' }, '生产成本（元）'),
+        h('span', { class: 'field__label' }, done ? '批次成本（元）· 已完工锁定' : '批次成本（元）'),
         h('input', {
           class: 'input',
           type: 'number',
@@ -318,8 +339,87 @@ function batchNode(batch) {
           value: Number(batch.costCents) > 0 ? (Number(batch.costCents) / 100).toFixed(2) : '',
           placeholder: '例如 12.50',
         })),
-      h('p', { class: 'admin-hint' }, '填写后将展示在商品详情页售价下方，用于向买家说明价格构成。不填则不展示。'),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '成本凭证类型（必选）'),
+        h('select', { class: 'input', 'data-field': 'cost-evidence-type' },
+          h('option', { value: '' }, '请选择凭证类型'),
+          ...COST_EVIDENCE_TYPES.map((type) => h('option', { value: type, selected: Boolean(ev && ev.type === type) }, COST_EVIDENCE_TYPE_LABEL[type] + '（' + type + '）')))),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '凭证号（必填）'),
+        h('input', { class: 'input', type: 'text', 'data-field': 'cost-evidence-ref', value: ev ? ev.referenceNo || '' : '', placeholder: '例如 发票号 INV-2026-001 / 报工单号 WO-0921', maxlength: '80' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '发票号（采购发票必填；平台内不可重复）'),
+        h('input', { class: 'input', type: 'text', 'data-field': 'cost-evidence-invoice-no', value: ev ? ev.invoiceNo || '' : '', placeholder: '例如 038002100111 / 采购发票号', maxlength: '80' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '开票方 / 出具方（必填，不得与商户同名）'),
+        h('input', { class: 'input', type: 'text', 'data-field': 'cost-evidence-issuer', value: ev ? ev.issuerName || '' : '', placeholder: '例如 五常市金稻米业有限公司', maxlength: '80' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '票据日期（必填，不得晚于完工日）'),
+        h('input', { class: 'input', type: 'date', 'data-field': 'cost-evidence-date', value: dateValue })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '凭证金额（元，必填；应≈数量×成本）'),
+        h('input', { class: 'input', type: 'number', min: '0.01', step: '0.01', 'data-field': 'cost-evidence-amount', value: ev && ev.amountCents ? (Number(ev.amountCents) / 100).toFixed(2) : '', placeholder: '例如 520.00' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '凭证数量（必填）'),
+        h('input', { class: 'input', type: 'number', min: '0.001', step: 'any', 'data-field': 'cost-evidence-qty', value: ev && ev.quantity !== null && ev.quantity !== undefined ? String(ev.quantity) : '', placeholder: '例如 8' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '凭证单位（必填，如 件 / kg / 罐 / 盒 / 只）'),
+        h('input', { class: 'input', type: 'text', 'data-field': 'cost-evidence-unit', value: ev ? ev.unit || '' : '', placeholder: '例如 件 / kg / 罐', maxlength: '12' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '凭证备注（可选）'),
+        h('input', { class: 'input', type: 'text', 'data-field': 'cost-evidence-note', value: ev ? ev.note || '' : '', placeholder: '例如 12 月原料采购含税价', maxlength: '200' })),
+      h('label', { class: 'field' },
+        h('span', { class: 'field__label' }, '附件文件名（可选，只登记名称）'),
+        h('input', { class: 'input', type: 'text', 'data-field': 'cost-evidence-file', value: ev ? ev.fileName || '' : '', placeholder: '例如 采购发票-20261224.pdf', maxlength: '120' })),
     ),
+    h('p', { class: 'admin-hint', 'data-role': 'cost-evidence-status', 'data-status': ev ? ev.status : 'none' }, statusText),
+    done
+      ? h('p', { class: 'admin-hint admin-cost__lock', 'data-role': 'cost-lock-notice' }, '已完工成本锁定，仅档案更正，不重算已锁定补贴。' + (batch.postCompletionEditCount ? '（已记录 ' + batch.postCompletionEditCount + ' 次成本档案更正）' : ''))
+      : h('p', { class: 'admin-hint' }, '录入成本必须同时选择凭证类型并填写凭证号、开票方、日期、金额、数量、单位；提交后系统自动核对（金额偏差≤±10%、数量单位换算、日期、票号唯一、开票方、成本偏差），全部通过→自动核对通过（待平台人工确认）；否则进入待平台人工核验或自动驳回。仅平台已核验（人工确认通过）的批次成本可补：待核验/已驳回/仅自动通过未确认前不计保底；已完工批次完工时先锁定收入/数量/固定费/封顶档与凭证状态，平台确认通过后按完工锁定快照一次性补算。'),
+    done
+      ? h('p', { class: 'admin-hint' }, '修改成本或凭证后点击上方「保存货号与成本档案」：只更新档案并重新进入待核验，不改变已锁定的补贴与净结果。')
+      : h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'save-cost', 'data-id': batch.batchId }, '保存成本与凭证'),
+  );
+}
+
+/** 一个批次的卡片 */
+function batchNode(batch) {
+  const done = batch.status === BATCH_STATUS.done;
+  const canceled = batch.status === BATCH_STATUS.canceled;
+  const soldOut = batch.listing === LISTING_STATUS.soldOut;
+  return h(
+    'article',
+    { class: cls('admin-batch', 'admin-batch--' + (batch.listing || 'not-ready')), dataset: { id: batch.batchId, listing: batch.listing || 'not-ready', status: batch.status || '' } },
+    h(
+      'div',
+      { class: 'admin-batch__head' },
+      h('span', { class: 'admin-batch__emoji', 'aria-hidden': 'true' }, batch.emoji || '🛍️'),
+      h(
+        'div',
+        { class: 'admin-batch__ident' },
+        h('p', { class: 'admin-batch__title' }, batch.title + (batch.specLabel ? ' · ' + batch.specLabel : '')),
+        h('p', { class: 'admin-batch__id' }, batch.batchId + (done ? '' : ' · ' + (batch.status === BATCH_STATUS.canceled ? '已取消' : '生产未完工'))),
+      ),
+      h('span', { class: cls('tag', 'tag--' + TONE(batch.listing)) }, batch.listingLabel || listingStatusLabel(batch.listing)),
+    ),
+    h(
+      'p',
+      { class: 'admin-batch__facts' },
+      T.sellableQty + ' ' + batch.sellableQty + ' 件 · ' + T.soldQty + ' ' + batch.soldQty + ' 件'
+      + (done ? '' : ' · 尚未完工入库'),
+    ),
+    // 货号（仅已完工入库批次可录入 / 保存；同时保存成本档案）
+    done
+      ? h(
+        'div',
+        { class: 'admin-batch__lot' },
+        h('label', { class: 'field' }, h('span', { class: 'field__label' }, T.lotNo),
+          h('input', { class: 'input', type: 'text', 'data-field': 'lot-no', value: batch.lotNo || '', placeholder: T.lotNoPlaceholder })),
+        h('button', { type: 'button', class: 'btn btn--sm btn--secondary', 'data-action': 'save-lot', 'data-id': batch.batchId }, '保存货号与成本档案'),
+      )
+      : null,
+    // 生产成本与凭证（未完工批次也可先提交凭证，平台核验通过后完工即按可信成本核算）
+    costEditorNode(batch, done, canceled),
     // 证明
     certSummary(batch.cert),
     done ? certFormNode(batch) : null,
@@ -352,15 +452,60 @@ function batchNode(batch) {
  * 三、页面逻辑
  * ------------------------------------------------------------------ */
 
+/** R3：从批次卡读取结构化成本凭证并做前端必填校验 */
+function readStructuredEvidence(inputs) {
+  const val = (key) => (inputs[key] && inputs[key].value !== undefined ? String(inputs[key].value).trim() : '');
+  const evType = inputs.evidenceType ? inputs.evidenceType.value : '';
+  const evRef = val('evidenceRef');
+  if (!evType || !evRef) return { error: '录入 / 修改成本必须选择凭证类型并填写凭证号；未提交凭证不能保存成本' };
+  const invoiceNo = val('evidenceInvoiceNo');
+  if (evType === 'purchase-invoice' && !invoiceNo) return { error: '采购发票必须填写发票号（平台内唯一，不可重复使用）' };
+  if (invoiceNo.length > 80) return { error: '发票号不能超过 80 个字符' };
+  const issuerName = val('evidenceIssuer');
+  if (!issuerName) return { error: '请填写开票方 / 出具方名称（不得与商户同名）' };
+  const invoiceDate = val('evidenceDate');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) return { error: '请填写票据日期（不得晚于完工日）' };
+  const amountRaw = val('evidenceAmount');
+  const amountNum = Number(amountRaw);
+  if (!amountRaw || !Number.isFinite(amountNum) || amountNum <= 0 || Math.abs(Math.round(amountNum * 100) - amountNum * 100) > 1e-6) return { error: '请填写有效的凭证金额（元，大于 0，最多两位小数）' };
+  const qtyRaw = val('evidenceQty');
+  const qtyNum = Number(qtyRaw);
+  if (!qtyRaw || !Number.isFinite(qtyNum) || qtyNum <= 0) return { error: '请填写凭证数量（大于 0）' };
+  const unit = val('evidenceUnit');
+  if (!unit) return { error: '请填写凭证单位（如 件 / kg / 罐 / 盒 / 只）' };
+  return { costEvidence: { type: evType, referenceNo: evRef, invoiceNo, issuerName, invoiceDate, amountCents: Math.round(amountNum * 100), quantity: qtyNum, unit, note: val('evidenceNote'), fileName: val('evidenceFile') } };
+}
+function toastAfterCostSave(result, fallbackText) {
+  const ev = result && result.data ? result.data.costEvidence : null;
+  const auto = result && result.data ? result.data.autoCheck : null;
+  const lock = result && result.data && result.data.costLockNotice ? '；' + result.data.costLockNotice : '';
+  if (ev && ev.status === 'rejected') { toast.error('自动核对未通过，凭证已驳回且不计入保底：' + (ev.rejectReason || '').replace(/^自动核对拒绝：/, '')); return; }
+  if (auto && auto.verdict === 'needs_manual') { toast.info('已保存；成本凭证待平台人工核验（核验通过前不用于保底）' + lock); return; }
+  if (auto && auto.verdict === 'auto_passed') { toast.success('自动核对全部通过（待平台人工确认；确认前不用于保底，确认通过后按完工快照一次性补算）' + lock); return; }
+  toast.success((fallbackText || '已保存') + lock);
+}
+
 export function mount(el, params = {}, ctx = {}) {
   const apiRef = ctx.productAdminApi || productAdminApi;
   const page = qs('.products-admin-page', el) || el;
   const offs = [];
   let disposed = false;
-  let state = { products: [], tasks: { pendingCert: [], soldOut: [], total: 0 }, selectedId: '' };
+  let state = { products: [], tasks: { pendingCert: [], soldOut: [], total: 0 }, selectedId: '', costRisk: null };
+  let mediaProductId = '';
 
   const pick = (role) => qs('[data-role="' + role + '"]', page);
+  // 商品展示资料图片上传（与发布商品 / 产品计划上架共用同一组件：6 张上限、≤500KB/张、JPG/PNG/WEBP）
+  const mediaUpload = listingImageUpload.mount(qs('[data-role="listing-image-upload"][data-upload="admin"]', page), { initial: [] });
   const selectedProduct = () => state.products.find((item) => item.productId === state.selectedId) || state.products[0] || null;
+  const findBatchInState = (batchId) => {
+    for (const product of state.products) {
+      for (const group of product.groups || []) {
+        const hit = (group.batches || []).find((batch) => batch.batchId === batchId);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
 
   const showEmpty = (host, icon, title, desc) => {
     if (!host) return;
@@ -477,6 +622,91 @@ export function mount(el, params = {}, ctx = {}) {
     paintParams();
     paintBatches();
     paintTodos();
+    paintCostRisk();
+    paintMediaEditor();
+    paintMediaList();
+  };
+
+  /** 当前选中商品的含税声明 + 图片回填（旧商品缺 taxIncluded → 未标注、不勾选） */
+  const paintMediaEditor = () => {
+    const product = selectedProduct();
+    const priceEl = pick('admin-price');
+    if (priceEl) priceEl.textContent = product ? formatCents(product.priceCents) + ' / 件' : '—';
+    const taxBox = pick('admin-tax-included');
+    if (taxBox) taxBox.checked = Boolean(product && product.taxIncluded === true);
+    const cur = pick('admin-tax-current');
+    if (cur) {
+      const tax = product ? product.taxIncluded : null;
+      cur.textContent = taxIncludedLabel(tax);
+      cur.className = 'tax-tag tax-tag--' + taxIncludedTone(tax);
+      cur.dataset.tax = tax === true ? 'included' : tax === false ? 'excluded' : 'unmarked';
+    }
+    if (mediaUpload) {
+      if (product && product.productId !== mediaProductId) {
+        mediaProductId = product.productId;
+        mediaUpload.setImages(Array.isArray(product.images) ? product.images : []);
+      } else if (!product && mediaProductId) {
+        mediaProductId = '';
+        mediaUpload.clear();
+      }
+    }
+    const hint = pick('admin-media-hint');
+    if (hint) {
+      hint.textContent = product
+        ? (typeof product.taxIncluded !== 'boolean'
+            ? '该商品为旧数据，尚未标注含税状态（显示「未标注」）；勾选/取消后点「保存含税与图片」即写入 含税/不含税 声明。'
+            : '当前：' + taxIncludedLabel(product.taxIncluded) + ' · 已保存图片 ' + ((product.images || []).length) + ' 张（第一张作为缩略图 / 商详主图）')
+        : '';
+    }
+  };
+
+  /** B 端商品列表：缩略图 + 售价 + 含税/不含税/未标注标签 */
+  const paintMediaList = () => {
+    const host = pick('admin-product-list');
+    if (!host) return;
+    clear(host);
+    for (const product of state.products) {
+      const tax = product.taxIncluded;
+      const images = Array.isArray(product.images) ? product.images : [];
+      const thumb = images.length
+        ? h('img', { src: images[0], alt: product.title + ' 缩略图', loading: 'lazy' })
+        : (product.emoji || '🛍️');
+      host.appendChild(h(
+        'button',
+        {
+          type: 'button',
+          class: 'admin-product-row',
+          'data-role': 'admin-product-row',
+          'data-action': 'admin-pick-media',
+          dataset: { productId: product.productId, tax: tax === true ? 'included' : tax === false ? 'excluded' : 'unmarked', images: String(images.length) },
+          style: 'text-align:left;cursor:pointer;width:100%;',
+        },
+        h('span', { class: 'admin-product-row__thumb', 'data-role': 'admin-product-thumb' }, thumb),
+        h('span', { class: 'admin-product-row__main' },
+          h('span', { class: 'admin-product-row__title' }, product.title),
+          h('span', { class: 'admin-product-row__meta' },
+            h('span', { class: 'admin-product-row__price' }, formatCents(product.priceCents)),
+            h('span', { class: 'tax-tag tax-tag--' + taxIncludedTone(tax), 'data-role': 'admin-product-tax-tag' }, taxIncludedLabel(tax)),
+            h('span', null, '图片 ' + images.length + ' 张'))),
+      ));
+    }
+  };
+
+  /** R3 重复失信限制提示（商家可见自身限制：原因与解除日期；不展示任何平台观察字段） */
+  const paintCostRisk = () => {
+    const banner = pick('cost-risk-banner');
+    if (!banner) return;
+    const risk = state.costRisk;
+    if (!risk || (!risk.restricted && !risk.notice)) {
+      banner.hidden = true;
+      banner.textContent = '';
+      page.removeAttribute('data-cost-restricted');
+      return;
+    }
+    banner.hidden = false;
+    banner.textContent = risk.notice;
+    if (risk.restricted) page.setAttribute('data-cost-restricted', '1');
+    else page.removeAttribute('data-cost-restricted');
   };
 
   const load = async () => {
@@ -492,6 +722,7 @@ export function mount(el, params = {}, ctx = {}) {
     }
     state.products = result.data.products || [];
     state.tasks = result.data.tasks || state.tasks;
+    state.costRisk = result.data.costRisk || null;
     const keep = state.products.some((item) => item.productId === state.selectedId);
     if (!keep) {
       const withTasks = state.products.find((item) => item.summary && (item.summary.pendingCert || item.summary.soldOut || item.summary.onSale));
@@ -527,7 +758,17 @@ export function mount(el, params = {}, ctx = {}) {
       card,
       get,
       lotInput: get('lot-no'),
-    costInput: get('cost-yuan'),
+      costInput: get('cost-yuan'),
+      evidenceType: get('cost-evidence-type'),
+      evidenceRef: get('cost-evidence-ref'),
+      evidenceInvoiceNo: get('cost-evidence-invoice-no'),
+      evidenceIssuer: get('cost-evidence-issuer'),
+      evidenceDate: get('cost-evidence-date'),
+      evidenceAmount: get('cost-evidence-amount'),
+      evidenceQty: get('cost-evidence-qty'),
+      evidenceUnit: get('cost-evidence-unit'),
+      evidenceNote: get('cost-evidence-note'),
+      evidenceFile: get('cost-evidence-file'),
       certNo: get('cert-no'),
       certIssuer: get('cert-issuer'),
       issuerPicker: card.querySelector('[data-role="institution-picker"]'),
@@ -546,6 +787,7 @@ export function mount(el, params = {}, ctx = {}) {
         state.selectedId = target.value;
         paintParams();
         paintBatches();
+        paintMediaEditor();
       }
       return undefined;
     }),
@@ -604,6 +846,39 @@ export function mount(el, params = {}, ctx = {}) {
       }
 
       // 选品（点击 label 里的 select 不冒泡到 click 分支，这里只处理 select 上的显式点击）
+      const adminPickMedia = target.closest('[data-action="admin-pick-media"]');
+      if (adminPickMedia) {
+        const productId = adminPickMedia.dataset.productId || '';
+        if (productId && state.products.some((item) => item.productId === productId)) {
+          state.selectedId = productId;
+          paintPicker();
+          paintParams();
+          paintBatches();
+          paintMediaEditor();
+        }
+        return undefined;
+      }
+
+      if (target.closest('[data-action="save-admin-media"]')) {
+        const product = selectedProduct();
+        if (!product) return undefined;
+        if (typeof apiRef.saveProductListingMedia !== 'function') { toast.error('保存接口不可用'); return undefined; }
+        const taxBox = pick('admin-tax-included');
+        const result = await apiRef.saveProductListingMedia(product.productId, {
+          taxIncluded: Boolean(taxBox && taxBox.checked),
+          images: mediaUpload ? mediaUpload.images() : [],
+        });
+        if (disposed) return undefined;
+        if (!result.ok) {
+          toast.error(result.error.message);
+          const hint = pick('admin-media-hint');
+          if (hint) hint.textContent = '保存失败：' + result.error.message;
+          return undefined;
+        }
+        toast.success('已保存：' + result.data.taxIncludedLabel + ' · 图片 ' + result.data.images.length + ' 张（演示，仅本机）');
+        return load();
+      }
+
       if (target.closest('[data-action="add-param"]')) {
         const host = pick('param-rows');
         if (host) host.appendChild(paramRowNode({ group: '规格参数', label: '', value: '', filterable: false }));
@@ -662,14 +937,53 @@ export function mount(el, params = {}, ctx = {}) {
       if (lotBtn) {
         const batchId = lotBtn.dataset.id;
         const inputs = readBatchCard(batchId);
-        const result = await apiRef.saveBatchLot(batchId, {
-      lotNo: inputs && inputs.lotInput ? inputs.lotInput.value : '',
-      // 成本以「元」提交，后端归一为整数分；留空 → null（商详不展示）
-      costYuan: inputs && inputs.costInput ? inputs.costInput.value : '',
-    });
+        if (!inputs) return undefined;
+        const batch = findBatchInState(batchId);
+        const payload = { lotNo: inputs.lotInput ? inputs.lotInput.value : '' };
+        const costVal = inputs.costInput ? String(inputs.costInput.value).trim() : '';
+        const evType = inputs.evidenceType ? inputs.evidenceType.value : '';
+        const evRef = inputs.evidenceRef ? String(inputs.evidenceRef.value || '').trim() : '';
+        const evNote = inputs.evidenceNote ? String(inputs.evidenceNote.value || '').trim() : '';
+        const evFile = inputs.evidenceFile ? String(inputs.evidenceFile.value || '').trim() : '';
+        const evExtra = [inputs.evidenceInvoiceNo, inputs.evidenceIssuer, inputs.evidenceDate, inputs.evidenceAmount, inputs.evidenceQty, inputs.evidenceUnit].some((node) => node && String(node.value || '').trim() !== '');
+        const oldCost = batch && Number(batch.costCents) > 0 ? (Number(batch.costCents) / 100).toFixed(2) : '';
+        const oldEv = batch && batch.costEvidence ? batch.costEvidence : null;
+        const evidenceTouched = Boolean(evType || evRef || evNote || evFile || evExtra);
+        const costChanged = costVal !== oldCost;
+        // 只有成本或凭证发生改动时才走成本链路（必须带凭证）；只改货号不提交 costYuan，避免被要求补凭证
+        if (costChanged || evidenceTouched) {
+          if (!costVal) return toast.error('请填写批次成本（大于 0，最多两位小数）');
+          const evRead = readStructuredEvidence(inputs);
+          if (evRead.error) return toast.error(evRead.error);
+          payload.costYuan = costVal;
+          payload.costEvidence = evRead.costEvidence;
+        }
+        const result = await apiRef.saveBatchLot(batchId, payload);
         if (disposed) return undefined;
         if (!result.ok) return toast.error(result.error.message);
-        toast.success(T.savedLot);
+        if (payload.costYuan) toastAfterCostSave(result, T.savedLot);
+        else toast.success(T.savedLot);
+        return load();
+      }
+
+      const costBtn = target.closest('[data-action="save-cost"]');
+      if (costBtn) {
+        const batchId = costBtn.dataset.id;
+        const inputs = readBatchCard(batchId);
+        if (!inputs) return undefined;
+        const costVal = inputs.costInput ? String(inputs.costInput.value).trim() : '';
+        const evType = inputs.evidenceType ? inputs.evidenceType.value : '';
+        const evRef = inputs.evidenceRef ? String(inputs.evidenceRef.value || '').trim() : '';
+        if (!costVal) return toast.error('请填写批次成本（大于 0，最多两位小数）');
+        const evRead2 = readStructuredEvidence(inputs);
+        if (evRead2.error) return toast.error(evRead2.error);
+        const result = await apiRef.saveBatchCost(batchId, {
+          costYuan: costVal,
+          costEvidence: evRead2.costEvidence,
+        });
+        if (disposed) return undefined;
+        if (!result.ok) return toast.error(result.error.message);
+        toastAfterCostSave(result, '成本凭证已保存');
         return load();
       }
 
@@ -734,6 +1048,7 @@ export function mount(el, params = {}, ctx = {}) {
 
   return () => {
     disposed = true;
+    if (mediaUpload) mediaUpload.dispose();
     for (const off of offs) if (typeof off === 'function') off();
     if (typeof stopCompliance === 'function') stopCompliance();
   };

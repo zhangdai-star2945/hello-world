@@ -39,8 +39,16 @@ export const ROUTE_NAMES = {
   factory: 'factory',
   // CR-05 B 端「商品管理」（复用生产经理角色；路由登记见下方 ROUTE_TABLE）
   productsAdmin: 'productsAdmin',
+  // 制度C 零售履约与售后（同一 factory 角色守卫；路由登记见下方 ROUTE_TABLE）
+  fulfillment: 'fulfillment',
+  // 平台成本监督（演示平台身份；仅平台监督接口返回平台侧数据）
+  costSupervision: 'costSupervision',
   // C 端「发布闲置」（个人卖家）
   publishIdle: 'publishIdle',
+  // 运筹节拍影子计划看板（只读预览 + 仅存档锁定）
+  cadence: 'cadence',
+  // 支付方式选择（演示）：购物车提交订单后进入，确认后才创建演示订单
+  payment: 'payment',
   notFound: 'notFound',
 };
 
@@ -97,6 +105,28 @@ export const ROUTE_TABLE = [
     guestOnly: false,
     requiresRole: 'factory',
   },
+  // 制度C：零售订单履约与售后工作台（仅 factory 角色可访问；与生产端同一账号守卫）
+  {
+    name: 'fulfillment',
+    pageId: 'page-fulfillment',
+    path: '/fulfillment',
+    file: 'fulfillment.js',
+    title: '履约与售后 · 定期购',
+    requiresAuth: true,
+    guestOnly: false,
+    requiresRole: 'factory',
+  },
+  // 平台成本监督 · 演示（登录后的演示视图；页面固定以平台演示 actor 调 cost-audit-api，商家接口不返回这些数据）
+  {
+    name: 'costSupervision',
+    pageId: 'page-cost-supervision',
+    path: '/cost-supervision',
+    file: 'cost-supervision.js',
+    title: '平台成本监督 · 演示',
+    requiresAuth: true,
+    guestOnly: false,
+    requiresRole: 'factory',
+  },
   // D1 需求悬赏单：广场 / 发布 / 详情 / 我的
   { name: 'demands', pageId: 'page-demands', path: '/demands', file: 'demands.js', title: '需求广场 · 定期购', requiresAuth: false, guestOnly: false },
   { name: 'demandNew', pageId: 'page-demand-new', path: '/demand-new', file: 'demand-new.js', title: '发布需求 · 定期购', requiresAuth: true, guestOnly: false },
@@ -113,6 +143,10 @@ export const ROUTE_TABLE = [
   { name: 'register', pageId: 'page-register', path: '/register', file: 'register.js', title: '注册 · 定期购', requiresAuth: false, guestOnly: true },
   { name: 'forgot', pageId: 'page-forgot', path: '/forgot', file: 'forgot-password.js', title: '找回密码 · 定期购', requiresAuth: false, guestOnly: false },
   { name: 'onboarding', pageId: 'page-onboarding', path: '/onboarding', file: 'onboarding.js', title: '完善资料 · 定期购', requiresAuth: true, guestOnly: false },
+  // 运筹节拍引擎 CadenceQuota v1 · 影子计划（仅建议，不执行订单/扣款/生产写入）
+  { name: 'cadence', pageId: 'page-cadence', path: '/cadence', file: 'cadence.js', title: '运筹节拍 · 影子计划', requiresAuth: true, guestOnly: false },
+  // 支付方式选择（演示）：/pay/:draft 草稿存 sessionStorage，可刷新/可返回；不真实扣款
+  { name: 'payment', pageId: 'page-payment', path: '/pay/:draft', file: 'payment.js', title: '确认支付（演示） · 定期购', requiresAuth: true, guestOnly: false },
   { name: 'notFound', pageId: 'page-404', path: '/not-found', file: 'not-found.js', title: '页面不存在 · 定期购', requiresAuth: false, guestOnly: false },
 ];
 
@@ -120,7 +154,7 @@ export const ROUTE_TABLE = [
 export const PROFILE_GUARD_EXEMPT = ['login', 'notFound'];
 
 /** 01 §5.5：受保护路由 */
-export const PROTECTED_ROUTES = ['cart', 'orders', 'profile', 'security', 'plans', 'planEdit', 'factory', 'productsAdmin', 'demandNew', 'myDemands', 'channel', 'templates', 'addresses', 'publishIdle'];
+export const PROTECTED_ROUTES = ['cart', 'orders', 'profile', 'security', 'plans', 'planEdit', 'factory', 'productsAdmin', 'fulfillment', 'costSupervision', 'demandNew', 'myDemands', 'channel', 'templates', 'addresses', 'publishIdle', 'cadence'];
 
 /** RUL-07 / 01 §5.5：redirect 回跳黑名单（前缀匹配） */
 export const REDIRECT_BLOCKLIST = ['/login', '/register', '/onboarding'];
@@ -190,6 +224,8 @@ export const STORAGE_KEYS = {
   saleBatches: 'sxg:sale:batches',
   // CR-05 第二步：预订单（售罄/无在售批次时排队，第三步做履约）
   preordersPrefix: 'sxg:preorders:',
+  // 制度C：履约 / 售后通知（买家 to=userId；工厂 to='role:factory'）
+  notifications: 'sxg:notifications',
   // CR-04 修复 A：流式接收的去重索引 + 持久化单调计数器（均不按账号隔离，与主表同域）
   factoryIngested: 'sxg:factory:ingested',
   factorySequence: 'sxg:factory:sequence',
@@ -262,6 +298,8 @@ export const ORDER_STATUS = {
   shipped: 'shipped',
   done: 'done',
   canceled: 'canceled',
+  // 制度C：售后退款完成（仅由售后状态机写入）
+  refunded: 'refunded',
 };
 
 export const ORDER_STATUS_LABEL = {
@@ -270,6 +308,7 @@ export const ORDER_STATUS_LABEL = {
   shipped: '配送中',
   done: '已完成',
   canceled: '已取消',
+  refunded: '已退款',
 };
 
 export const ORDER_STATUS_TONE = {
@@ -278,6 +317,7 @@ export const ORDER_STATUS_TONE = {
   shipped: 'accent',
   done: 'success',
   canceled: 'muted',
+  refunded: 'danger',
 };
 
 /**
@@ -319,14 +359,59 @@ export const SECURITY_QUESTIONS = [
   '你的出生城市是？',
 ];
 
-/** 分类页排序（CR-02 §3.1.5：追加「新品」；既有的 4 项与顺序不得改动） */
+/**
+ * 分类页 / 首页排序展示项（2026-12-24 用户要求：价格合并为单按钮切换项）
+ * 原「价格 ↑」「价格 ↓」两个位置合并为一个「价格」项（priceToggle），点击循环
+ * 升序 → 降序 → 升序；内部值与 URL 仍使用 price-asc / price-desc（CATALOG_SORT_KEYS 兼容）。
+ */
 export const SORT_OPTIONS = [
   { key: 'default', label: '综合' },
   { key: 'sales', label: '销量' },
-  { key: 'price-asc', label: '价格 ↑' },
-  { key: 'price-desc', label: '价格 ↓' },
+  { key: 'price', label: '价格', priceToggle: true },
   { key: 'new', label: '新品' },
 ];
+
+/** 价格合并项的内部值（升序 / 降序）与箭头符号（中性 ↕ / 升 ↑ / 降 ↓） */
+export const PRICE_SORT_KEYS = { asc: 'price-asc', desc: 'price-desc' };
+export const PRICE_SORT_ARROWS = { none: '↕', asc: '↑', desc: '↓' };
+
+/** 内部排序值 → 价格状态：'asc' | 'desc' | 'none'（非价格排序一律 none） */
+export function priceSortState(value) {
+  if (value === PRICE_SORT_KEYS.asc) return 'asc';
+  if (value === PRICE_SORT_KEYS.desc) return 'desc';
+  return 'none';
+}
+
+/** 价格单按钮点击后的下一个内部排序键：非价格 / 已降序 → 升序；已升序 → 降序 */
+export function nextPriceSort(value) {
+  return value === PRICE_SORT_KEYS.asc ? PRICE_SORT_KEYS.desc : PRICE_SORT_KEYS.asc;
+}
+
+/** 展示项 key（价格项展开成 price-asc / price-desc）→ 内部可选值域 */
+export function sortKeysOf(options) {
+  const out = [];
+  for (const option of Array.isArray(options) ? options : []) {
+    if (!option || !option.key) continue;
+    if (option.priceToggle) out.push(PRICE_SORT_KEYS.asc, PRICE_SORT_KEYS.desc);
+    else out.push(option.key);
+  }
+  return out;
+}
+
+/** 内部排序值 → 展示项 key（price-asc / price-desc → 'price'；未命中回落 fallback） */
+export function sortOptionKeyOf(value, options, fallback = 'default') {
+  if (priceSortState(value) !== 'none') {
+    const priceOption = (Array.isArray(options) ? options : []).find((option) => option && option.priceToggle);
+    if (priceOption) return priceOption.key;
+  }
+  return (Array.isArray(options) ? options : []).some((option) => option && option.key === value) ? value : fallback;
+}
+
+/** 排序展示项上「价格」项的箭头（非价格选项返回空串） */
+export function sortArrowOf(option, value) {
+  if (!option || !option.priceToggle) return '';
+  return PRICE_SORT_ARROWS[priceSortState(value)];
+}
 
 /* ------------------------- CR-01：检索与榜单枚举 ------------------------- */
 
@@ -343,13 +428,22 @@ export const RANKING_WINDOW_OPTIONS = [
 ];
 export const RANKING_LIMIT = 10;
 
-/** 搜索结果排序（CR-01 §四·5） */
+/** 搜索结果排序（CR-01 §四·5；2026-12-24 价格合并为单按钮切换项，内部仍用 price-asc / price-desc） */
 export const SEARCH_SORTS = [
   { key: 'relevance', label: '综合' },
-  { key: 'price-asc', label: '价格 ↑' },
-  { key: 'price-desc', label: '价格 ↓' },
+  { key: 'price', label: '价格', priceToggle: true },
   { key: 'sales', label: '销量' },
 ];
+
+/** 分类 / 搜索排序的内部值域（含旧链接兼容键 price-asc / price-desc）与归一化函数 */
+export const CATALOG_SORT_KEYS = sortKeysOf(SORT_OPTIONS);
+export const SEARCH_SORT_KEYS = sortKeysOf(SEARCH_SORTS);
+export function normalizeCatalogSort(value) {
+  return CATALOG_SORT_KEYS.indexOf(value) >= 0 ? value : 'default';
+}
+export function normalizeSearchSort(value) {
+  return SEARCH_SORT_KEYS.indexOf(value) >= 0 ? value : 'relevance';
+}
 
 /**
  * 检索上限（01b §5.7；core/search.js 亦导出同名常量 SEARCH_LIMITS，两者取值一致）
@@ -427,7 +521,7 @@ export const DEFAULT_RECEIVER = {
   address: '上海市浦东新区张江路 88 号 3 号楼 502',
 };
 
-export const PAYMENT_NOTICE = '演示环境不接入支付，提交后将直接生成订单';
+export const PAYMENT_NOTICE = '演示环境不接入真实支付：提交订单后进入支付方式选择（演示），确认后才生成订单，不真实扣款';
 export const PAYMENT_TOAST = '演示环境不接入真实支付，订单已生成';
 export const AFTER_SALE_NOTICE = '演示环境不接入支付与退款';
 
@@ -517,6 +611,26 @@ export const ERROR_CODES = {
   IDLE_ON_SALE_LIMIT: 'IDLE_ON_SALE_LIMIT',
   QTY_LIMIT: 'QTY_LIMIT',
   NOTHING_TO_SELL: 'NOTHING_TO_SELL',
+  // 制度C：零售履约与售后（纯状态机 order-after-sale.js 与本文件同名）
+  FORBIDDEN: 'FORBIDDEN',
+  ORDER_AMBIGUOUS: 'ORDER_AMBIGUOUS',
+  ORDER_STATE_INVALID: 'ORDER_STATE_INVALID',
+  SHIP_STATE_INVALID: 'SHIP_STATE_INVALID',
+  SHIP_CARRIER_INVALID: 'SHIP_CARRIER_INVALID',
+  SHIP_TRACKING_INVALID: 'SHIP_TRACKING_INVALID',
+  AFTER_SALE_NOT_FOUND: 'AFTER_SALE_NOT_FOUND',
+  AFTER_SALE_TYPE_INVALID: 'AFTER_SALE_TYPE_INVALID',
+  AFTER_SALE_NOT_ALLOWED: 'AFTER_SALE_NOT_ALLOWED',
+  AFTER_SALE_ALREADY_REFUNDED: 'AFTER_SALE_ALREADY_REFUNDED',
+  AFTER_SALE_WINDOW_CLOSED: 'AFTER_SALE_WINDOW_CLOSED',
+  AFTER_SALE_ACTIVE: 'AFTER_SALE_ACTIVE',
+  // 激励纠偏 §1.1：同一订单售后申请生命周期总次数已达上限（3 次）
+  AFTER_SALE_APPLY_LIMIT: 'AFTER_SALE_APPLY_LIMIT',
+  AFTER_SALE_STATE_INVALID: 'AFTER_SALE_STATE_INVALID',
+  AFTER_SALE_REASON_INVALID: 'AFTER_SALE_REASON_INVALID',
+  AFTER_SALE_DECISION_NOTE_INVALID: 'AFTER_SALE_DECISION_NOTE_INVALID',
+  AFTER_SALE_CARRIER_INVALID: 'AFTER_SALE_CARRIER_INVALID',
+  AFTER_SALE_TRACKING_INVALID: 'AFTER_SALE_TRACKING_INVALID',
 };
 
 /* ------------------------------------------------------------------ *
@@ -732,6 +846,9 @@ export const MESSAGES = {
     toastCanceled: '订单已取消',
     toastReceived: '已确认收货',
     actionInvalid: '当前订单状态不支持该操作',
+    // 制度C：售后退款入口与动态文案
+    actionAfterSale: '申请售后',
+    actionAfterSaleRefund: '申请退款',
   },
   profile: {
     completeness: '资料完善度 {n}/4',
@@ -1070,7 +1187,7 @@ export const SORT_LABELS = Object.fromEntries(SORT_OPTIONS.map((option) => [opti
 
 /** 排序键是否合法；非法值一律回落 default（与 getProducts 既有行为一致） */
 export function isSortKey(key) {
-  return SORT_OPTIONS.some((option) => option.key === key);
+  return CATALOG_SORT_KEYS.indexOf(key) >= 0;
 }
 
 /** 千分位（用于「3,260 条评价」这类计数，与金额的 formatCents 分开） */
@@ -1096,6 +1213,9 @@ export const SHOP_BY_CATEGORY = {
   'cat-digital': 'shop-digital',
   'cat-sport': 'shop-digital',
   'cat-industrial': 'shop-market',
+  // 2026-12-24 新增分类：家用电器归数码家电旗舰店，工业设备沿用工业品所在的囤货超市（不新增店铺实体）
+  'cat-appliance': 'shop-digital',
+  'cat-industrial-equipment': 'shop-market',
 };
 
 /** 分类 → 店铺对象；未知分类回落「囤货超市」并保持字段完整（页面不得出现 undefined） */
@@ -1840,9 +1960,10 @@ export function canApplyOrderAction(status, action) {
 /** 订单卡按状态出现的操作按钮（顺序固定，§3.5.5 第 1 条） */
 export const ORDER_ROW_ACTIONS = {
   pending: ['pay', 'cancel', 'detail'],
-  paid: ['logistics', 'buy-again', 'detail'],
-  shipped: ['logistics', 'confirm', 'buy-again', 'detail'],
-  done: ['buy-again', 'review', 'detail'],
+  paid: ['logistics', 'buy-again', 'detail', 'after-sale'],
+  shipped: ['logistics', 'confirm', 'buy-again', 'detail', 'after-sale'],
+  done: ['buy-again', 'review', 'detail', 'after-sale'],
+  refunded: ['buy-again', 'detail'],
   canceled: ['buy-again', 'detail'],
 };
 export const ORDER_ROW_ACTION_LABELS = {
@@ -1853,6 +1974,7 @@ export const ORDER_ROW_ACTION_LABELS = {
   'buy-again': MESSAGES.orders.buyAgain,
   review: MESSAGES.orders.actionReview,
   detail: MESSAGES.orders.detail,
+  'after-sale': MESSAGES.orders.actionAfterSale,
 };
 
 export function orderRowActions(status) {

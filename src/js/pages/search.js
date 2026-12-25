@@ -18,6 +18,10 @@ import {
   formatCount,
   ratingScoreOf,
   reviewCountOf,
+  nextPriceSort,
+  normalizeSearchSort,
+  sortArrowOf,
+  sortOptionKeyOf,
 } from '../core/constants.js';
 import { discountRateText, formatCents } from '../core/money.js';
 import { paramFiltersFromQuery } from '../core/constants.js';
@@ -27,7 +31,12 @@ import { renderSearch, bindSearch } from '../components/field.js';
 import sortBar from '../components/sort-bar.js';
 import toast from '../components/toast.js';
 
-const SORT_KEYS = SEARCH_SORTS.map((option) => option.key);
+/** 内部排序值 → 展示文案（价格项带即时箭头 ↑ / ↓；其余用选项 label） */
+function sortLabelOf(value) {
+  const option = SEARCH_SORTS.find((item) => item.key === sortOptionKeyOf(value, SEARCH_SORTS, 'relevance')) || SEARCH_SORTS[0];
+  const arrow = sortArrowOf(option, value);
+  return option.label + (arrow ? ' ' + arrow : '');
+}
 
 /** 高亮标题：按区间切分原文，禁止 innerHTML 拼接用户输入 */
 function renderTitle(title, ranges) {
@@ -126,9 +135,9 @@ function renderSkeletons(count) {
 
 export function render(params = {}) {
   const query = params.query || {};
-  const sort = SORT_KEYS.includes(query.sort) ? query.sort : 'relevance';
+  const sort = normalizeSearchSort(query.sort);
   const keyword = String(query.q || '');
-  const sortLabel = (SEARCH_SORTS.find((option) => option.key === sort) || SEARCH_SORTS[0]).label;
+  const sortLabel = sortLabelOf(sort);
 
   const searchForm = renderSearch({ id: 'search-page-input', role: 'search-page-form', value: keyword, label: '搜索商品' });
 
@@ -212,7 +221,7 @@ export function mount(el, params = {}, ctx = {}) {
   let disposed = false;
   let state = {
     q: String((params.query || {}).q || '').trim(),
-    sort: SORT_KEYS.includes((params.query || {}).sort) ? params.query.sort : 'relevance',
+    sort: normalizeSearchSort((params.query || {}).sort),
     page: Math.max(1, Math.trunc(Number((params.query || {}).page) || 1)),
     params: paramFiltersFromQuery((params.query || {})),
     total: 0,
@@ -274,13 +283,10 @@ export function mount(el, params = {}, ctx = {}) {
   };
 
   const applySortUI = () => {
-    for (const node of qsa('[data-action="sort"]', el)) {
-      const active = node.dataset.sort === state.sort;
-      node.classList.toggle('is-active', active);
-      node.setAttribute('aria-pressed', String(active));
-    }
+    // 2026-12-24：排序条统一交给 sort-bar.update —— 价格单按钮的箭头 / active / aria-pressed / aria-label 即时同步
+    sortBar.update(el, { value: state.sort, options: SEARCH_SORTS });
     const side = qs('[data-role="side-sort"]', el);
-    if (side) side.textContent = (SEARCH_SORTS.find((option) => option.key === state.sort) || SEARCH_SORTS[0]).label;
+    if (side) side.textContent = sortLabelOf(state.sort);
   };
 
   const handlers = {
@@ -476,8 +482,14 @@ export function mount(el, params = {}, ctx = {}) {
       }
       const sortButton = target.closest('[data-action="sort"]');
       if (sortButton) {
-        if (sortButton.dataset.sort === state.sort) return;
-        syncUrl({ sort: sortButton.dataset.sort, page: 1 }, 'replace');
+        // 价格合并项：点一次升序，已升序再点降序，已降序再点升序（其余排序键保持原值）
+        const nextSort =
+          sortButton.getAttribute('data-sort-key') === 'price'
+            ? nextPriceSort(state.sort)
+            : sortButton.getAttribute('data-sort');
+        if (nextSort === state.sort) return;
+        syncUrl({ sort: nextSort, page: 1 }, 'replace');
+        applySortUI();
         await load();
         return;
       }
